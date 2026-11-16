@@ -181,3 +181,105 @@
 
 1. 第二批（P2 配置健康）：O9 lint 入口、O10 `.env.example` 瘦身、O11/O12 死配置、O13 色板、O14 死代码标注、O15 manifest 合并修复。
 2. `npm run precompute -- --verify` 在 O15 修完后应恢复覆盖 10 个 case，届时补一次离线校验作为回归证据。
+
+---
+
+## 2026-11-16 · 会话 3：核实知乎 skill 并更正额度认知
+
+**目标**：确认 `C:\Users\15992\.box-agent-kanshan\skills\zhihu` 这个 skill 能否使用，并核实"直答 100 次"到底是什么口径。
+
+**结论**：skill 是**知乎官方**出的 CLI 封装（v0.7.5），CLI 已装好并可用。**更重要的是发现 `PLAN.md §2.7` 把「每自然日 100 次」误读成了「总额度 100 次」**，据此写下的「额度用完就彻底没了」是错的。
+
+### 关键发现
+
+**1. Access Secret 一直都在，只是不在项目里**
+
+上一轮 AI 把 Secret 存进了 Windows 凭据库。`zhihu-cli auth status` 显示：
+
+```json
+{"ok":true,"keychain":"available","source":"keychain","masked":"22de...5a4e",
+ "last_verified_at":"2026-11-14T07:57:37Z","environment_shadows_keychain":false}
+```
+
+`environment_shadows_keychain: false` 说明环境变量里没有。所以：
+
+| 调用方 | 能否用 | 原因 |
+| :-- | :-- | :-- |
+| `zhihu-cli` | ✅ | 读系统凭据库 |
+| 项目 `src/lib/zhihu/client.ts` | ❌ | 只读 `process.env.ZHIHU_ACCESS_SECRET` / `.env.local` |
+
+**两者不互通。** 要让 app 跑真实调用，仍需把 Secret 写进 `.env.local`。我全程只看到掩码，未接触明文。
+
+**2. 额度是「自然日」口径 —— 三处官方文档互证**
+
+| 出处 | 原文 |
+| :-- | :-- |
+| `references/open-platform.md:38` | 分别表示**当前自然日**总额度、已用额度和剩余额度 |
+| `references/cli.md:165` | 自然日总额度 |
+| `references/http-api.md:730-732` | `TotalQuota` = 当前**自然日**总额度（逐字段标注） |
+
+`zhihu-cli quota` 实测（2026-11-16）：
+
+| API | 每日额度 | 今日已用 | 今日剩余 |
+| :-- | --: | --: | --: |
+| 知乎搜索 | 5000 | 22 | 4978 |
+| 全网搜索 | 5000 | 18 | 4982 |
+| **直答** | **100** | **10** | **90** |
+| 热榜 / 问题发现 | 100 | 0 | 100 |
+| 知乎用户数据 | 10000 | 4 | 9996 |
+| 知识库 / 创作能力 | 500 | 0 | 500 |
+| 小工具 | 10 | 0 | 10 |
+
+**3. 今天那 10 次直答不是本次会话花的**
+
+`.cache` 中最新直答写入为 `18:47:26`，本次会话首个工具调用在 `18:50:37`。那 10 次来自上一轮会话（14:30–18:47 之间的检索与直答写入）。本次只执行了免费的 `quota` 查询。
+
+### 改动
+
+| 文件 | 动作 |
+| :-- | :-- |
+| `docs/PLAN.md §0` 速读第 7 条 | 更正额度口径，标注"此前说法错误" |
+| `docs/PLAN.md §2.7` | 整节重写：标题改为「每自然日 100 次，次日重置」；补三处官方文档引用；表格换成实测数据；明确「§5.5 压到 2 次调用的决定**不随之改变**」 |
+| `docs/PLAN.md §11.2` | 新增一行决策记录，按项目规矩记录推翻理由 |
+| `docs/HANDOVER.md §2.1` | 重写为正确口径，并加一张表区分「每日额度」与「429 限流」两种约束 |
+| `docs/HANDOVER.md §7` 命令表 | 新增 `zhihu-cli quota` 一行（免费） |
+
+> 本会话**未修改任何源码**，未重算预计算。
+
+### 验证
+
+| 检查项 | 命令 | 结果 |
+| :-- | :-- | :-- |
+| skill 版本 | 读 `manifest.json` | ✅ `zhihu-cli-skill` v0.7.5，`author: 知乎` |
+| CLI 安装 | `setup.ps1`（HTTPS + SHA-256 校验） | ✅ `zhihu-cli 0.6.3` 装到 `%LOCALAPPDATA%\ZhihuCLI` |
+| 兼容性 | `zhihu-cli status --skill-version 0.7.5 --min-cli-version 0.6.1` | ✅ `compatible: true`，`next_action: ready` |
+| 凭证状态 | `zhihu-cli auth status` | ✅ keychain 已配置（2026-11-14 验证过） |
+| 额度实测 | `zhihu-cli quota` | ✅ 直答 100/10/90 |
+| 额度口径 | 三处官方文档交叉核对 | ✅ 三处均写「自然日」 |
+| 10 次消耗来源 | `.cache` 时间戳 vs 会话起始时间 | ✅ 18:47:26 < 18:50:37，非本次会话 |
+
+### 耗额度
+
+- 直答：**0 次**（本次会话）
+- 检索：**0 次**
+- `quota` 查询本身不消耗业务额度（官方明确）
+- 观测：账号今日直答已用 10/100，剩余 90
+
+### 决策
+
+- **CLI 只当开发期工具，绝不进产品。** 它是本地 exe，而项目要部署到 AiWorks，产品必须继续走 `src/lib/zhihu/client.ts` 的直接 HTTP 调用。
+- **不因额度更正而改动架构。** 「LLM 调用压到 2 次」的依据是 429 限流（约每窗口 3 次），与每日额度是两件独立的事。已在 `PLAN §2.7` 与 §11.2 显式写明，防止下一个人误读成"可以松绑了"。
+- **查余量改用 `zhihu-cli quota`**，把 `check-env`（花 1 次直答）留给需要端到端自检的场合。
+
+### 遗留
+
+- **项目仍跑不了真实调用**：Secret 在 CLI 的 keychain 里，app 读不到。需要写进 `.env.local`（用户暂未提供）。
+- **skill 的 references 尚未系统核对**：`hackathon.md`（官方提交要求 vs `PLAN §8.5` 的 P4 清单）、`http-api.md`（vs `client.ts` 实现）都还没读。零成本，值得做。
+- **PowerShell 执行策略拦 `.ps1`**：`run.ps1` 必须用 `powershell -ExecutionPolicy Bypass -File` 调用，或用绝对路径直接调 `zhihu-cli.exe`。与 `npx` 被拦是同一原因。
+- CLI 装在用户目录、由宿主管理，`npm` 无法卸载；如需移除要手动删 `%LOCALAPPDATA%\ZhihuCLI`。
+
+### 下一步
+
+1. 读 `references/hackathon.md` 核对 P4 交付清单（零成本，且直接影响提交合规）
+2. 读 `references/http-api.md` 核对 `client.ts` / `oauth.ts` 有无实现漂移
+3. 回到 P2 批次（O9–O15）
