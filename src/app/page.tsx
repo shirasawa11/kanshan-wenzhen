@@ -1,9 +1,11 @@
 'use client';
 
-import { useState } from 'react';
+import { useRef, useState } from 'react';
 import { SolutionCardView } from '@/components/SolutionCardView';
 import { ZhidaCompare } from '@/components/ZhidaCompare';
 import { ProfileCard } from '@/components/ProfileCard';
+import { StateNotice } from '@/components/StateNotice';
+import { CANCELLED_NOTICE, classifyError, emptyResultNotice, type ClassifiedError } from '@/lib/errors';
 import type { SolutionCard } from '@/lib/schema/solution-card';
 
 const EXAMPLE = `Spring Boot 项目接入 LangChain4j，之前跑得好好的，就升了一个 patch 版本，代码一行没改，重启直接报错：
@@ -25,6 +27,10 @@ export default function Home() {
   const [zhidaLoading, setZhidaLoading] = useState(false);
   // OAuth 画像推断结果，用于补全用户未声明的环境条件
   const [inferred, setInferred] = useState<{ platform: string | null; domain: string | null } | null>(null);
+  // 统一的状态提示：错误 / 额度 / 限流 / 空结果 / 已取消
+  const [notice, setNotice] = useState<ClassifiedError | null>(null);
+  const [rawError, setRawError] = useState<string | null>(null);
+  const abortRef = useRef<AbortController | null>(null);
 
   /** 拉取直答基线。独立于主管线，失败不影响解法卡 */
   async function fetchZhida(text: string) {
@@ -45,6 +51,10 @@ export default function Home() {
     }
   }
 
+  function cancel() {
+    abortRef.current?.abort();
+  }
+
   async function run() {
     if (!input.trim() || running) return;
     setRunning(true);
@@ -52,50 +62,114 @@ export default function Home() {
     setCards([]);
     setMissing([]);
     setZhidaAnswer(null);
+    setNotice(null);
+    setRawError(null);
 
     // 对照模式下并行拉直答，不阻塞主管线
     if (compare) void fetchZhida(input);
 
-    const res = await fetch('/api/diagnose', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ input, inferred }),
-    });
-    if (!res.body) {
-      setLogs((l) => [...l, '连接失败']);
-      setRunning(false);
-      return;
-    }
+    const ac = new AbortController();
+    abortRef.current = ac;
 
-    const reader = res.body.getReader();
-    const decoder = new TextDecoder();
-    let buf = '';
-    while (true) {
-      const { done, value } = await reader.read();
-      if (done) break;
-      buf += decoder.decode(value, { stream: true });
-      const parts = buf.split('\n\n');
-      buf = parts.pop() ?? '';
-      for (const p of parts) {
-        if (!p.startsWith('data: ')) continue;
-        const e = JSON.parse(p.slice(6));
-        if (e.type === 'deconstruct:done') {
-          setLogs((l) => [...l, `已拆出 ${e.queries.length} 个检索角度`]);
-          if (e.profile?.missingCritical?.length) setMissing(e.profile.missingCritical);
+    try {
+      const res = await fetch('/api/diagnose', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ input, inferred }),
+        signal: ac.signal,
+      });
+
+      if (!res.ok) {
+        // 非 2xx 时返回的是 JSON 错误体，不是 SSE 流
+        let msg = '';
+        try {
+          const j = await res.json();
+          msg = j?.error ?? JSON.stringify(j);
+        } catch {
+          msg = await res.text().catch(() => '');
         }
-        if (e.type === 'search:done')
-          setLogs((l) => [
-            ...l,
-            `找到 ${e.candidateCount} 条候选，其中 ${e.withCommentCount} 条带评论`,
-          ]);
-        if (e.type === 'rank:done') setLogs((l) => [...l, `重排后取前 ${e.topCount} 条进入分析`]);
-        if (e.type === 'extract:start') setLogs((l) => [...l, '正在评估适用性与前提条件…']);
-        if (e.type === 'card') setCards((c) => [...c, e.card]);
-        if (e.type === 'error') setLogs((l) => [...l, `出错：${e.message}`]);
+        setRawError(msg || `HTTP ${res.status}`);
+        setNotice(classifyError(msg || `HTTP ${res.status}`));
+        return;
       }
+      if (!res.body) {
+        setRawError('响应没有 body');
+        setNotice(classifyError('连接失败'));
+        return;
+      }
+
+      const reader = res.body.getReader();
+      const decoder = new TextDecoder();
+      let buf = '';
+      // 记录检索到的候选数，用于区分"一条都没搜到"和"搜到了但没产出解法"
+      let candidateTotal = 0;
+
+      const handleEvent = (e: any) => {
+        switch (e.type) {
+          case 'deconstruct:done':
+            setLogs((l) => [...l, `已拆出 ${e.queries.length} 个检索角度`]);
+            if (e.profile?.missingCritical?.length) setMissing(e.profile.missingCritical);
+            break;
+          case 'search:done':
+            candidateTotal = e.candidateCount ?? 0;
+            setLogs((l) => [
+              ...l,
+              `找到 ${e.candidateCount} 条候选，其中 ${e.withCommentCount} 条带评论`,
+            ]);
+            break;
+          case 'rank:done':
+            setLogs((l) => [...l, `重排后取前 ${e.topCount} 条进入分析`]);
+            break;
+          case 'extract:start':
+            setLogs((l) => [...l, '正在评估适用性与前提条件…']);
+            break;
+          case 'card':
+            setCards((c) => [...c, e.card]);
+            break;
+          case 'error':
+            setRawError(e.message ?? null);
+            setNotice(classifyError(e.message));
+            break;
+          case 'done':
+            // 官方第 7 条要求「空数据」也有真实提示，不能只显示 0 张卡
+            if ((e.cardCount ?? 0) === 0) {
+              setNotice(emptyResultNotice(e.candidateCount ?? candidateTotal));
+            }
+            break;
+        }
+      };
+
+      while (true) {
+        const { done, value } = await reader.read();
+        if (done) break;
+        buf += decoder.decode(value, { stream: true });
+        const parts = buf.split('\n\n');
+        buf = parts.pop() ?? '';
+        for (const p of parts) {
+          if (!p.startsWith('data: ')) continue;
+          let e: any;
+          try {
+            e = JSON.parse(p.slice(6));
+          } catch {
+            continue; // 半截帧，跳过
+          }
+          handleEvent(e);
+        }
+      }
+    } catch (e: any) {
+      if (e?.name === 'AbortError') {
+        setNotice(CANCELLED_NOTICE);
+      } else {
+        setRawError(e?.message ?? String(e));
+        setNotice(classifyError(e));
+      }
+    } finally {
+      abortRef.current = null;
+      setRunning(false);
     }
-    setRunning(false);
   }
+
+  const showSkeleton = running && cards.length === 0 && !notice;
 
   return (
     <main className="mx-auto max-w-3xl px-5 py-10">
@@ -122,6 +196,14 @@ export default function Home() {
         >
           {running ? '问诊中…' : '开始问诊'}
         </button>
+        {running && (
+          <button
+            onClick={cancel}
+            className="rounded-lg border border-slate-300 px-4 py-2.5 text-sm text-slate-600 hover:bg-slate-100"
+          >
+            取消
+          </button>
+        )}
         <button
           onClick={() => setInput(EXAMPLE)}
           disabled={running}
@@ -156,6 +238,15 @@ export default function Home() {
         </div>
       )}
 
+      {notice && (
+        <StateNotice
+          notice={notice}
+          rawMessage={rawError}
+          onRetry={notice.retryable ? run : undefined}
+          onDismiss={() => setNotice(null)}
+        />
+      )}
+
       {missing.length > 0 && (
         <div className="mt-4 rounded-xl border-2 border-amber-300 bg-amber-50 p-4">
           <p className="mb-1.5 text-sm font-semibold text-amber-900">还需要确认</p>
@@ -172,6 +263,24 @@ export default function Home() {
 
       {compare && (cards.length > 0 || zhidaLoading || zhidaAnswer) && (
         <ZhidaCompare answer={zhidaAnswer} cards={cards} loading={zhidaLoading || running} />
+      )}
+
+      {showSkeleton && (
+        <section aria-hidden className="mt-6 space-y-4">
+          {[0, 1].map((i) => (
+            <div key={i} className="animate-pulse rounded-xl border-2 border-slate-200 bg-white p-5">
+              <div className="flex items-start justify-between gap-3">
+                <div className="h-4 w-2/3 rounded bg-slate-200" />
+                <div className="h-5 w-16 rounded-full bg-slate-200" />
+              </div>
+              <div className="mt-4 space-y-2">
+                <div className="h-3 w-1/4 rounded bg-slate-100" />
+                <div className="h-3 w-full rounded bg-slate-100" />
+                <div className="h-3 w-5/6 rounded bg-slate-100" />
+              </div>
+            </div>
+          ))}
+        </section>
       )}
 
       {cards.length > 0 && (
