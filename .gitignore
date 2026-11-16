@@ -36,15 +36,3 @@ qa-*.png
 # ---- Agent 工具产物（metadata / 临时工作区）----
 .box-agent/
 .box-agent-scratch/
-
-# ---- 重构遗留：旧路径副本，勿使用 ----
-# 源码已迁至 src/，文档已迁至 docs/，检索快照已迁至 fixtures/
-# 以下为重构前的副本，保留仅为防止引用断裂，不纳入版本管理
-/app/
-/components/
-/lib/
-/cases/raw/
-/scripts/test-zhida.mjs
-/scripts/test-zhida-slow.mjs
-/scripts/probe-zhida-rate.mjs
-/看山问诊-项目计划书.md

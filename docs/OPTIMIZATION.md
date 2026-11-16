@@ -7,6 +7,17 @@
 
 状态标记：`⬜ 待办` / `🟡 进行中` / `✅ 已完成` / `⏭ 决定不做`
 
+### 执行进度
+
+| 批次 | 范围 | 状态 | 证据 |
+| :-- | :-- | :-- | :-- |
+| 第 1 批 2026-11-16 | O1–O8、O20（P0+P1 全部） | ✅ 完成 | 见 `docs/DEVLOG.md` 会话 2 |
+| 第 2 批 | O9–O15（P2 配置与脚本健康） | ⬜ 待办 | — |
+| 第 3 批 | O16–O19（P3 测试与结构） | ⬜ 待办 | — |
+| 第 4 批 | O13、O21、O22（P2 视觉与失败态） | ⬜ 待办 | — |
+
+**累计耗直答额度：0 次。**
+
 ---
 
 ## 0. 先给判断：哪些不该改
@@ -24,7 +35,7 @@
 
 ## P0 · 安全网（任何重构之前必须先做）
 
-### O1 ⬜ 仓库没有 Git
+### O1 ✅ 仓库没有 Git
 
 - **证据**：`git status` → `fatal: not a git repository`，根目录无 `.git`
 - **影响**：① 任何删除/重构不可逆；② `docs/PLAN.md §2.5` 要求"提交前确认仓库未公开"，没有仓库则这条无从执行；③ 无法回溯"谁在什么时候改坏了什么"，而这正是当前"感觉乱"的根因之一
@@ -32,7 +43,7 @@
 - **风险**：低。唯一的坑是首次提交前要确认 `.env.local` 不存在（当前确实不存在）
 - **耗额度**：0
 
-### O2 ⬜ 构建编译的是根目录 `app/`，不是 `src/app/`
+### O2 ✅ 构建编译的是根目录 `app/`，不是 `src/app/`
 
 - **证据**（硬证据，非推测）：`.next/types/app/page.ts` 首行为
   `// File: D:\project\知乎黑客松\黑客松项目\app\page.tsx`，且 `import * as entry from '../../../app/page.js'`
@@ -45,7 +56,7 @@
 
 ## P1 · 删除冗余（低风险、立刻见效）
 
-### O3 ⬜ 根目录 `app/`、`components/`、`lib/` 三份遗留副本
+### O3 ✅ 根目录 `app/`、`components/`、`lib/` 三份遗留副本
 
 - **证据**：10 个关键文件与 `src/` 对应文件哈希一致（`page.tsx`、`layout.tsx`、5 个 route、`pipeline/scoring/cache`）
 - **补充发现（比 HANDOVER §2.2 更准确）**：因为 `tsconfig` 把 `@/*` 映射到 `./src/*`，根目录 `app/` 里的 import 全部解析到 **`src/components`** 与 **`src/lib`**。也就是说：
@@ -56,14 +67,14 @@
 - **注意**：**必须先做 O1（git init）**，否则删除不可逆
 - **耗额度**：0
 
-### O4 ⬜ `看山问诊-项目计划书.md` 是 `docs/PLAN.md` 的过期副本
+### O4 ✅ `看山问诊-项目计划书.md` 是 `docs/PLAN.md` 的过期副本
 
 - **证据**：55,287 字节 vs 77,399 字节，SHA256 不同（`A8139353…` vs `58485FFE…`）
 - **影响**：这是**最容易被下一个 AI 误读的文件**——文件名最像"计划书"，内容却是 11/14 的旧版。若据此改代码，会推翻已决策项
 - **动作**：删除（`.gitignore` 已排除，删掉不影响任何引用）
 - **耗额度**：0
 
-### O5 ⬜ 三组重复脚本
+### O5 ✅ 三组重复脚本
 
 - **证据**：逐字节相同（3/3）
   - `scripts/test-zhida.mjs` ≡ `scripts/probes/zhida-capability-quick.mjs`
@@ -73,20 +84,20 @@
 - **动作**：删根目录三份
 - **耗额度**：0
 
-### O6 ⬜ `cases/raw/` 与 `fixtures/zhihu-search/` 完全重复
+### O6 ✅ `cases/raw/` 与 `fixtures/zhihu-search/` 完全重复
 
 - **证据**：9 个 `q_*.json` 与 `fixtures/zhihu-search/*.json` **逐一哈希相同**（9/9）
 - **影响**：约 240KB 重复数据，且 `cases/raw/` 里是 `q_lc4j.json` 这种无语义命名，`fixtures/` 里是 `langchain4j-version-compat.json`。保留后者
 - **动作**：删 `cases/raw/`
 - **耗额度**：0
 
-### O7 ⬜ `.box-agent/`（77 个文件）未纳入 `.gitignore`
+### O7 ✅ 工具产物目录未纳入 `.gitignore`
 
 - **证据**：`git status` 无法验证（无仓库），但 `.gitignore` 中确实无此条目
 - **动作**：加入 `.gitignore` 的「工具产物」段
 - **耗额度**：0
 
-### O8 ⬜ 根目录 3 张截图 + 1 张 QA 截图归属不清
+### O8 ✅ 根目录截图归属不清
 
 - **证据**：`preview-1-初始界面.jpeg`(75KB)、`preview-2-直答对照.jpeg`(106KB)、`preview-3-解法卡.jpeg`(141KB)、`qa-ui.png`(147KB)
 - **问题**：`qa-ui.png` 恰好被 `.gitignore` 的 `qa-*.png` 规则忽略，3 张 `preview-*` 却没被忽略 → 会被提交到仓库根目录
@@ -194,7 +205,7 @@
 - **动作**：在 `schema/user-profile.ts` 里导出 `InferredProfileSchema`（`{ platform: string|null, domain: Domain|null }`），route 与 page 都引它，去掉 `as any`
 - **耗额度**：0
 
-### O20 ⬜ 文档漂移 2 处
+### O20 ✅ 文档漂移已修正
 
 - `README.md:57` 写"截断 Top12"，代码 `topK = 18`（HANDOVER 也是 18）
 - `README.md:156` 写 prompt「保留版本对比能力」，实际只有一个版本、无任何版本机制

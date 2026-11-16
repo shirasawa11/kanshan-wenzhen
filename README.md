@@ -52,7 +52,7 @@ npm run dev           # http://localhost:3000
    ↓  （6-8 条不同角度的检索词）
 ② 多角度并行检索           ← zhihu_search + global_search，可并发 3
    ↓  （合并去重，实测 8 条 query → 70+ 条候选）
-③ 多信号重排 → 截断 Top12  ← 纯本地计算
+③ 多信号重排 → 截断 Top18  ← 纯本地计算
    ↓
 ④ 前提抽取 + 卡片合成      ← 直答调用 2
    ↓
@@ -124,9 +124,10 @@ SolutionCard[]  （流式推送到前端）
 
 路径别名 `@/*` 指向 `src/*`。
 
-> **注意**：根目录下若存在 `app/`、`components/`、`lib/`、`看山问诊-项目计划书.md`，
-> 那是重构前的遗留副本，**已在 `.gitignore` 中排除，不要引用**。
-> 实际源码在 `src/`，文档在 `docs/`。
+> **注意**：根目录曾有一套重构前的遗留副本（`app/`、`components/`、`lib/`、
+> `看山问诊-项目计划书.md`），已于 2026-11-16 全部删除。
+> 此前 Next.js 会优先使用根目录的 `app/`，导致改 `src/` 不生效——该问题已根治，
+> 现在构建入口就是 `src/app/`。**不要再在根目录创建 `app/`。**
 
 ---
 
@@ -144,7 +145,7 @@ SolutionCard[]  （流式推送到前端）
 | Demo 预计算 | 零网络调用，4–9ms 响应 |
 | 画像抗噪 | 30 条收藏中技术类仅 8 条，仍正确推出 agent-arch |
 
-详见 `看山问诊-项目计划书.md` §3.6 与 §10.8。
+详见 `docs/PLAN.md` §3.6 与 §10.8。
 
 ---
 
@@ -153,5 +154,5 @@ SolutionCard[]  （流式推送到前端）
 - **接手先读 `docs/HANDOVER.md`**：进度、禁区、遗留问题
 - **完整背景读 `docs/PLAN.md`**：唯一事实源，含所有决策依据与实测数据
 - 改 `SolutionCard` 结构必须同步更新 `docs/PLAN.md` §4.1
-- prompt 改动都在 `src/lib/prompts/`，保留版本对比能力
+- prompt 改动都在 `src/lib/prompts/`，改动理由与前后效果对比记录到 `docs/DEVLOG.md`
 - Access Secret 绝不进前端代码、日志、仓库

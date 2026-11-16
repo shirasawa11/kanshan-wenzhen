@@ -298,7 +298,7 @@ host=="example.com" AND publish_time>=1778494631
 
 ### 3.6 ★ 直答 API 实测结论（2026-11-14）
 
-**测试脚本**：`scripts/test-zhida.mjs`（快速版）、`scripts/test-zhida-slow.mjs`（慢速版）、`scripts/probe-zhida-rate.mjs`（限流探测）
+**测试脚本**：`scripts/probes/zhida-capability-quick.mjs`（快速版）、`scripts/probes/zhida-capability.mjs`（慢速版）、`scripts/probes/zhida-rate-limit.mjs`（限流探测）
 
 #### 能力结论：直答完全可以承担结构化抽取
 
@@ -921,18 +921,21 @@ kanshan-wenzhen/
 - `fixtures/` 与 `cases/` 分离：前者是原始接口返回（证据），后者是人工标注的期望行为（验收标准）
 - `scripts/probes/` 隔离一次性探测脚本，不与长期工具混放
 
-> ⚠️ **重构遗留与构建陷阱**
+> ✅ **重构遗留已清理完毕（2026-11-16）**
 >
 > 根目录下的 `app/`、`components/`、`lib/`、`cases/raw/`、`看山问诊-项目计划书.md`
-> 是重构前的副本，已在 `.gitignore` 排除。实际源码在 `src/`，文档在 `docs/`。
+> 与 3 个重复探测脚本已全部删除，删除前逐文件哈希确认与 `src/`、`fixtures/` 完全一致。
 >
-> **但这里有个会让人白忙半天的坑**：Next.js 会**优先使用根目录的 `app/`**，
-> 而不是 `src/app/`。实现直答对照视图时就踩到了 —— 新增的 `src/app/api/zhida/route.ts`
+> **当时的坑（记录备查）**：Next.js 会**优先使用根目录的 `app/`** 而不是 `src/app/`。
+> 实现直答对照视图时就踩到了 —— 新增的 `src/app/api/zhida/route.ts`
 > 死活不出现在路由表里，首页体积也不变，排查后才发现 Next 读的是根目录那份旧副本。
+> 另有一层更隐蔽：根 `components/`、根 `lib/` 因 `@/*` 映射到 `./src/*` 而**从未被引用**，
+> 旧文档里"改完 `src/` 后 `cp` 一份到根目录"一直是无效劳动。
 >
-> **处理方式**：当前两份保持同步（修改 `src/` 后 `cp` 一份到根目录）。
-> **清理建议**：在本机执行 `rm -rf app components lib cases/raw 看山问诊-项目计划书.md`
-> 删掉遗留副本，之后 Next 会自动使用 `src/`，双份维护的问题就彻底消失。
+> **验证证据**：清理后重建 `.next`，`.next/types/app/page.ts` 指向 `src\app\page.tsx`；
+> `tsc --noEmit` exit 0；`next build` 成功，路由表与清理前完全一致（7 条路由 / 103 kB）。
+>
+> **新的硬规则**：不要在仓库根目录创建 `app/`。
 
 ---
 
@@ -1187,7 +1190,7 @@ mvn dependency:tree -Dincludes=dev.langchain4j
 
 ### 10.6 Case 库总览（✅ 10/10 已完成）
 
-索引文件：`cases/index.json`。全部 case 均来自知乎开放平台实搜，原始数据存于 `cases/raw/`（9 组查询 / 90 条结果）。
+索引文件：`cases/index.json`。全部 case 均来自知乎开放平台实搜，原始数据存于 `fixtures/zhihu-search/`（9 组查询 / 90 条结果）。
 
 | ID | 域 | 标题 | 覆盖能力 |
 | :-- | :-- | :-- | :-- |
@@ -1237,7 +1240,7 @@ mvn dependency:tree -Dincludes=dev.langchain4j
 | **`AuthorityLevel` 与赞数确实独立** | 主 case 为 0 赞 / 权威 4；权威分布 4 级占 54/90 | 验证 \(w_2=0.25\)、\(w_5=0.05\) 的权重设计可行。**仅凭权威等级即可把 0 赞好文章捞出** |
 | **⚠️ 作者字段可能为空** | 多条结果 `AuthorName` 为空字符串，头像 URL 相同 | 前端渲染作者信息必须有兜底，避免空白作者名 |
 
-**原始搜索结果**保存于 `cases/raw/*.json`（9 组查询），作为可复现的证据与离线开发素材。
+**原始搜索结果**保存于 `fixtures/zhihu-search/*.json`（9 组查询），作为可复现的证据与离线开发素材。
 
 ### 10.8 ★ P1 骨架实跑验证（2026-11-14）
 

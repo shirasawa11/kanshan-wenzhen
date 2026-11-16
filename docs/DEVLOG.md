@@ -116,3 +116,67 @@
 1. 与项目发起人确认优化范围（是否执行 P0/P1）。
 2. 执行 O1 `git init` + 首次提交。
 3. 执行 O2/O3 删除根副本，并重跑 `tsc` + `build` 复核。
+
+---
+
+## 2026-11-16 · 会话 2：执行 P0+P1 清理
+
+**目标**：执行 `OPTIMIZATION.md` 中的 O1–O8 与 O20（Git 安全网 + 删除全部重复/过期文件 + 修文档漂移）。
+
+**结论**：P0+P1 全部完成。构建入口已从根目录 `app/` 切换为 `src/app/`（有硬证据），`tsc` 与 `build` 均通过，产物与清理前完全一致。**全程零直答消耗。**
+
+### 改动
+
+| 文件 / 路径 | 动作 |
+| :-- | :-- |
+| `.git`（新建） | `git init -b main`，仓库级身份 `Kanshan Dev <dev@kanshan.local>`（全局未配置，为占位值，可随时改） |
+| 首次提交 `5be040c` | 基线快照，72 个文件 |
+| `.gitignore` | 新增 `.box-agent/`、`.box-agent-scratch/`；删除已失效的「重构遗留」整段规则 |
+| `app/`、`components/`、`lib/` | **删除**（21 文件逐一哈希确认与 `src/` 一致） |
+| `看山问诊-项目计划书.md` | **删除**（`docs/PLAN.md` 的过期副本） |
+| `cases/raw/` | **删除**（9 文件与 `fixtures/zhihu-search/` 逐字节相同） |
+| `scripts/test-zhida.mjs`<br>`scripts/test-zhida-slow.mjs`<br>`scripts/probe-zhida-rate.mjs` | **删除**（与 `scripts/probes/` 下三份逐字节相同） |
+| `preview-1/2/3-*.jpeg` | 移动到 `docs/assets/` |
+| `README.md` | Top12→Top18；遗留副本说明改为已解决；prompt「版本对比能力」改为记录到 DEVLOG；悬空路径改指 `docs/PLAN.md` |
+| `docs/HANDOVER.md` | §2.2 改写为「已彻底解决」并补记新发现的第二层真相；§10 遗留 #1 标记已解决；§9 建议顺序第 3 条标记完成 |
+| `docs/PLAN.md` | §3.6 脚本路径改为 `scripts/probes/*`；§6.4 遗留副本警告改为已清理并补验证证据；§10.6/§10.7 的 `cases/raw` 改指 `fixtures/zhihu-search/` |
+| `cases/index.json` | 两处 `cases/raw/` 改指 `fixtures/zhihu-search/` |
+| `docs/OPTIMIZATION.md` | O1–O8、O20 标记 ✅，新增执行进度表 |
+
+### 验证
+
+| 检查项 | 命令 / 方法 | 结果 |
+| :-- | :-- | :-- |
+| 删除前一致性门禁 | 递归 SHA256 比对 3 棵目录树 | ✅ 21/21 文件 SAME，0 差异 |
+| 首次提交内容审计 | `git diff --cached --name-only` | ✅ 72 文件；`.env*`/`node_modules`/`.cache`/`cases/precomputed/*`/`.box-agent` 均未纳入 |
+| 敏感文件确认 | `Test-Path .env` / `.env.local` | ✅ 两者均不存在 |
+| 类型检查（清理后） | `node node_modules/typescript/bin/tsc --noEmit` | ✅ exit 0 |
+| 生产构建（清理后） | `next build`（先删 `.next` 确保证据新鲜） | ✅ exit 0；7 条路由；First Load JS 103 kB——**与清理前逐项一致** |
+| **构建入口切换** | 读 `.next/types/app/page.ts` 首行 | ✅ `// File: ...\src\app\page.tsx`，import `'../../../src/app/page.js'`（清理前是 `app\page.tsx`） |
+| `cases/index.json` 合法性 | `node -e 'JSON.parse(...)'` | ✅ 10 个 case，中文未损坏 |
+| 悬空引用复查 | 全仓 grep `cases/raw|test-zhida|probe-zhida-rate` | ✅ 仅剩 DEVLOG / HANDOVER / OPTIMIZATION 中的**历史记录**（属预期） |
+
+### 耗额度
+
+- 直答：**0 次**（累计 **0/100**）
+- 检索：**0 次**
+- 说明：全部为本地删除、哈希、`tsc`、`build`。未调用 `precompute`，预计算 178 个 L3 条目原样保留。
+
+### 决策
+
+- **删除前先做全树哈希门禁**，不只依赖上一轮抽样的 10 个文件。21/21 一致才动手——这是"没有 Git 时也敢删"的唯一理由。
+- **基线提交放在删除之前**（`5be040c`），删除后再单独提交，保证任何时刻都能回到清理前状态。
+- **`.gitignore` 中「重构遗留」整段删除**，而不是留着。路径已不存在，留着会让下一个人以为还有副本要维护；而且如果谁重新在根目录建了 `app/`，我们希望 git 立刻看见它（这正是当初该发现的信号）。
+- **文档里的历史记录不删**。PLAN/HANDOVER/DEVLOG 中提及已删除文件属于"为什么删"的证据，保留。
+- **`qa-ui.png` 留在根目录不动**（被 `qa-*.png` 规则忽略，属 QA 临时产物）。
+
+### 遗留
+
+- 删除的这些文件原本全部处于 `.gitignore` 状态，因此**本次删除在 Git 历史中没有记录**——这是必然结果（未跟踪文件的删除无迹可寻）。恢复途径是 `src/` 中的同名文件，哈希已验证一致。
+- 剩余的 P2/P3 优化项（O9–O19、O21、O22）仍在 `OPTIMIZATION.md` 中待办。
+- `docs/assets/` 里三张截图是 **UI 打磨前**的快照，P2 视觉改版后需要重新截图。
+
+### 下一步
+
+1. 第二批（P2 配置健康）：O9 lint 入口、O10 `.env.example` 瘦身、O11/O12 死配置、O13 色板、O14 死代码标注、O15 manifest 合并修复。
+2. `npm run precompute -- --verify` 在 O15 修完后应恢复覆盖 10 个 case，届时补一次离线校验作为回归证据。

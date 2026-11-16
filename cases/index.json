@@ -1,7 +1,7 @@
 {
   "version": "1.0",
   "updatedAt": "2026-11-14",
-  "description": "看山问诊 case 库索引。所有 case 均来自知乎开放平台实搜结果，原始数据保存于 cases/raw/。每个 case 含 groundTruth（已知正确答案）与 expectedBehavior（系统应有的行为），供 scripts/eval.ts 做离线评测。",
+  "description": "看山问诊 case 库索引。所有 case 均来自知乎开放平台实搜结果，原始数据保存于 fixtures/zhihu-search/。每个 case 含 groundTruth（已知正确答案）与 expectedBehavior（系统应有的行为），供 scripts/eval.ts 做离线评测。",
 
   "总数": 10,
   "领域分布": { "agent-arch": 4, "llm": 3, "software-ops": 3 },
@@ -41,6 +41,6 @@
   "注意事项": [
     "所有 groundTruth 均来自实搜到的真实内容，不得凭空添加未经验证的解法",
     "case 中标注 premise.stated=false 的条目，系统输出也必须保持为未确认状态，不得编造",
-    "cases/raw/ 中的原始 JSON 可用作离线开发素材，避免反复调用接口触发频率限制"
+    "fixtures/zhihu-search/ 中的原始 JSON 可用作离线开发素材，避免反复调用接口触发频率限制"
   ]
 }
