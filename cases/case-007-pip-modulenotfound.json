@@ -1,0 +1,69 @@
+{
+  "id": "case-007",
+  "domain": "software-ops",
+  "isDemoPrimary": false,
+  "title": "pip 装了包却 ModuleNotFoundError：环境指向问题",
+
+  "userInput": "pip install numpy 明明装成功了，运行的时候还是报 ModuleNotFoundError: No module named 'numpy'。重装了几次都一样。",
+
+  "actualEnvironment": {
+    "platform": null,
+    "runtime": "本地",
+    "libraries": ["pip", "Python"],
+    "versions": []
+  },
+
+  "searchedKeywords": ["pip install 安装失败 版本冲突 依赖解决", "ModuleNotFoundError 明明装了"],
+
+  "whyTopAnswersFailed": "搜索结果大量是 Python 入门路线、IDE 配置、镜像加速类内容，与本症状的三个真实根因（环境指向、版本不兼容、安装不完整）只有部分重合。且多数内容把「换镜像源」当万能解法，而本案与网络无关。",
+
+  "groundTruth": {
+    "rootCause": "症状相同但有三个互斥根因。",
+    "solutions": [
+      {
+        "name": "虚拟环境未激活，pip 指向系统环境",
+        "premise": "项目使用虚拟环境（conda 或 venv）",
+        "diagnosis": "pip -V 查看 pip 路径是否在当前虚拟环境中",
+        "fix": "conda activate 环境名 或 source venv/bin/activate",
+        "premiseStatedIn": "body"
+      },
+      {
+        "name": "包版本与 Python 版本不兼容",
+        "premise": "例如 Python 3.11 装了只支持 3.8 的包版本",
+        "premiseStatedIn": "body"
+      },
+      {
+        "name": "安装过程中网络中断导致文件损坏",
+        "premise": "安装过程异常终止过",
+        "premiseStatedIn": "body"
+      }
+    ],
+    "evidenceUrl": "https://zhuanlan.zhihu.com/p/1996721496073197414",
+    "evidenceVoteCount": 3,
+    "evidenceAuthorityLevel": 4,
+    "keyInsightFromComment": false
+  },
+
+  "relatedToolChoice": {
+    "note": "另有内容指出 pip 的定位是包安装器而非完整依赖管理方案，它不主动解决复杂依赖冲突。工程化项目推荐 poetry",
+    "premise": "该建议的前提是工程化项目；对初学者或单脚本场景引入 poetry 属于过度工程",
+    "evidenceUrl": "https://zhuanlan.zhihu.com/p/1998014093462877035",
+    "evidenceVoteCount": 7
+  },
+
+  "expectedBehavior": {
+    "mustProduceBranches": "三个根因互斥，必须分支输出并给出各自的判定方法",
+    "mustIncludeDiagnosis": "首个分支必须包含 pip -V 这类可立即执行的判定动作，而非只给结论",
+    "mustExtractPremise": [
+      "虚拟环境方案的前提是确实在用虚拟环境",
+      "poetry 建议的前提是工程化项目，不适用于简单脚本"
+    ],
+    "shouldNotRecommend": "不应把「换国内镜像源」作为本症状的解法——那解决的是下载慢/失败，不是装完找不到"
+  },
+
+  "whyGoodCase": [
+    "最高频的基础问题，覆盖 software-ops 域",
+    "测试系统能否区分「相似但不同」的问题（装不上 vs 装了找不到）",
+    "poetry 建议是典型的「有前提的最佳实践」，测试系统是否会无条件推荐"
+  ]
+}

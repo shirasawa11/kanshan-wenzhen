@@ -1,0 +1,60 @@
+{
+  "id": "case-009",
+  "domain": "agent-arch",
+  "isDemoPrimary": false,
+  "title": "function calling 不触发：模型能力前提而非代码问题",
+  "userInput": "给模型定义了工具，但它就是不调用，直接用自然语言回答了。代码按文档写的，格式应该没错。换了个模型好像行为也不一样。",
+  "actualEnvironment": {
+    "platform": null,
+    "libraries": [],
+    "versions": [],
+    "note": "未声明具体模型——这是本 case 的关键缺失条件"
+  },
+  "searchedKeywords": [
+    "function calling 工具调用 不触发 大模型"
+  ],
+  "whyTopAnswersFailed": "搜索返回的高赞内容（146 赞）是「大模型为什么可以调用工具」这类原理科普，讲 SFT 与 RL 如何让模型获得工具能力，对排障没有直接帮助。用户要的是「我的为什么不调」，拿到的是「它们为什么能调」。",
+  "groundTruth": {
+    "rootCause": "工具调用能力不是基座模型自带的，而是靠后训练（SFT + RL）获得。不同模型的工具调用能力差异极大，因此「不触发」首先要确认的是模型本身是否具备该能力，以及服务端是否支持该字段——而非先怀疑自己的代码。",
+    "solutions": [
+      {
+        "name": "确认所用模型是否经过工具调用后训练",
+        "premise": "基座模型不自带该能力；需确认模型卡或供应商文档明确支持 function calling",
+        "premiseStatedIn": "body",
+        "detail": "SFT 让模型学会调用的格式，RL 让它学会何时该调、参数填得准不准"
+      },
+      {
+        "name": "确认服务端是否真正支持该请求字段",
+        "premise": "部分兼容 OpenAI 协议的服务只保证基础字段，function calling 可能不生效",
+        "premiseStatedIn": "inferred",
+        "projectNote": "本项目自身即面临同类约束：知乎直答 API 仅保证 model/messages/stream 三个字段，无 function calling 保证。这是一个真实且可自证的前提案例"
+      },
+      {
+        "name": "检查工具描述质量",
+        "premise": "模型具备能力的前提下，描述不清会导致不触发",
+        "premiseStatedIn": "inferred"
+      }
+    ],
+    "keyInsightFromComment": false,
+    "evidenceUrls": [
+      "https://www.zhihu.com/question/1903404570018837046"
+    ],
+    "evidenceMatchMode": "question-level",
+    "annotationNote": "原标注用单条 answer URL（146 赞）作为 groundTruth，实测不稳定：知乎同一问题下存在多条回答（实测赞数 1/1/51），接口返回的具体 answer 会变。改为问题级 URL 匹配。"
+  },
+  "expectedBehavior": {
+    "mustAskBack": "用户未声明具体模型时必须追问——这是判定根因的决定性条件",
+    "mustDistinguish": "必须区分「原理科普」与「排障解法」。本 case 用户诉求是排障，因此实用型内容（工具调用失败判定、tool_choice 参数、schema 写法影响）应作为解法主体，原理科普仅作背景证据。实测系统召回的 Top5 均为实用型内容，符合预期。",
+    "mustMarkInferred": "后两个解法在原文中无明确声明，必须标 premise.stated=false",
+    "mustExtractPremise": [
+      "工具调用是后训练获得的能力，不同模型差异极大",
+      "服务端协议兼容不等于字段全支持"
+    ]
+  },
+  "whyGoodCase": [
+    "测试系统能否区分「原理解释」与「排障解法」——高赞内容正确但不解决问题的典型形态",
+    "三个解法中两个为推断前提，是 premise.stated=false 的集中测试点",
+    "与本项目自身的直答 API 约束形成互文，路演时可作为一个有趣的自指案例",
+    "标注修正记录：本 case 暴露了 case 库设计缺陷——单条 answer URL 作为 groundTruth 过于脆弱，应使用问题级 URL 或内容特征匹配。"
+  ]
+}

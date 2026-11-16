@@ -1,0 +1,20 @@
+{
+  "generatedAt": "2026-11-16T10:36:58.460Z",
+  "note": "由 npm run precompute 生成。Demo 现场依赖本目录实现零网络调用，请勿手动删除。",
+  "caseCount": 1,
+  "totalCacheKeys": 0,
+  "entries": [
+    {
+      "caseId": "case-001",
+      "title": "LangChain4j 多模块版本不一致导致 NoSuchMethodError",
+      "isDemoPrimary": true,
+      "userInput": "Spring Boot 项目接入 LangChain4j，之前跑得好好的，就升了一个 patch 版本，代码一行没改，重启直接报错：\n\nCaused by: java.lang.NoSuchMethodError:\n    dev.langchain4j.model.openai.OpenAiChatModel.<init>(Ldev/langchain4j/model/openai/OpenAiChatModel$Builder;)V\n    at dev.langchain4j.spring.boot.starter...ChatModelAutoConfig (OpenAiChatModelAutoConfig.java:42)\n\n完全不知道哪里出了问题，谁动了我的代码？",
+      "cardCount": 4,
+      "candidateCount": 120,
+      "baselineOk": true,
+      "cacheKeys": [],
+      "elapsedMs": 17,
+      "computedAt": "2026-11-16T10:36:58.459Z"
+    }
+  ]
+}

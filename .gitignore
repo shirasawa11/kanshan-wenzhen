@@ -1,0 +1,50 @@
+# ---- 环境与密钥 ----
+.env
+.env.local
+.env.*.local
+
+# ---- 依赖与构建产物 ----
+node_modules/
+.next/
+out/
+dist/
+build/
+
+# ---- 缓存 ----
+.cache/
+*.tsbuildinfo
+.eslintcache
+
+# ---- Demo 预计算结果（5MB+，由 npm run precompute 生成）----
+# manifest.json 保留在版本库中作为凭证，缓存体不入库
+cases/precomputed/*.json
+!cases/precomputed/manifest.json
+
+# ---- 运行时与日志 ----
+*.log
+npm-debug.log*
+.vercel
+
+# ---- 系统文件 ----
+.DS_Store
+Thumbs.db
+
+# ---- QA 临时产物 ----
+.playwright-mcp/
+qa-*.png
+
+# ---- Agent 工具产物（metadata / 临时工作区）----
+.box-agent/
+.box-agent-scratch/
+
+# ---- 重构遗留：旧路径副本，勿使用 ----
+# 源码已迁至 src/，文档已迁至 docs/，检索快照已迁至 fixtures/
+# 以下为重构前的副本，保留仅为防止引用断裂，不纳入版本管理
+/app/
+/components/
+/lib/
+/cases/raw/
+/scripts/test-zhida.mjs
+/scripts/test-zhida-slow.mjs
+/scripts/probe-zhida-rate.mjs
+/看山问诊-项目计划书.md

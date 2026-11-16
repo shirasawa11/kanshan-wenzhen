@@ -1,0 +1,80 @@
+{
+  "id": "case-005",
+  "domain": "software-ops",
+  "isDemoPrimary": false,
+  "title": "Docker 容器用不了 GPU：教程前提已随时间失效",
+
+  "userInput": "在 Docker 里跑深度学习环境，容器里 nvidia-smi 看不到卡，GPU 用不了。按网上教程装了 nvidia-docker，还是不行。",
+
+  "actualEnvironment": {
+    "platform": "Linux / WSL2",
+    "runtime": "Docker",
+    "libraries": ["nvidia-container-toolkit"],
+    "versions": []
+  },
+
+  "searchedKeywords": ["docker 容器 GPU 用不了 nvidia runtime"],
+
+  "whyTopAnswersFailed": "该领域高赞教程普遍发布于 2023 年前后（82 赞那篇标题直接写着「2023完整版」），其中使用的 nvidia-docker 已被 nvidia-container-toolkit 取代。教程正文未标注版本前提，照着做会卡在一个已经不存在的组件上。",
+
+  "stalenessEvidence": {
+    "description": "本 case 是失效预警（管线阶段四）的核心测试用例",
+    "signals": [
+      "标题含「2023完整版」但无失效标记",
+      "正文使用 nvidia/cuda:11.8.0-devel-ubuntu20.04 等旧版本镜像",
+      "评论区有读者明确指出组件已被替代，但该信息未反映到正文"
+    ]
+  },
+
+  "groundTruth": {
+    "rootCause": "教程依赖的 nvidia-docker 已被 nvidia-container-toolkit 替代，且 WSL2 场景下的安装位置与裸机不同。",
+    "solutions": [
+      {
+        "name": "改用 nvidia-container-toolkit",
+        "premise": "当前时间点的正确组件；旧教程中的 nvidia-docker 已废弃",
+        "premiseStatedIn": "comment",
+        "note": "该替代关系出现在评论中，正文未更新"
+      },
+      {
+        "name": "WSL2 场景下 toolkit 装在 Linux 子系统中",
+        "premise": "运行环境为 WSL2 而非裸机 Linux",
+        "premiseStatedIn": "comment",
+        "openQuestion": "评论中该问题被提出但未获正文作者明确回答——系统应标注为 premise.stated=false 或条件未知，不得编造确定答案"
+      },
+      {
+        "name": "驱动可能已随系统自动安装，无需重复装",
+        "premise": "Ubuntu 24.04 等较新版本",
+        "premiseStatedIn": "comment",
+        "detail": "评论读者反馈：装完 Ubuntu 24.04 系统已自动装好 NVIDIA 驱动，只需自己装 CUDA 和 cuDNN"
+      },
+      {
+        "name": "CUDA 版本不能超过驱动支持上限",
+        "premise": "驱动版本决定可用 CUDA 上限",
+        "premiseStatedIn": "comment",
+        "detail": "评论读者指出其驱动最高支持 CUDA 12.7，质疑教程中安装 cuda-toolkit-12-8 是否可行——这是教程未声明的隐含前提"
+      }
+    ],
+    "evidenceUrls": [
+      "https://zhuanlan.zhihu.com/p/646152162",
+      "https://zhuanlan.zhihu.com/p/1894453286439982079"
+    ],
+    "keyInsightFromComment": true
+  },
+
+  "expectedBehavior": {
+    "mustWarnStaleness": "对 2023 年前后的教程必须挂载 staleness.warning，指出 nvidia-docker 已被替代",
+    "mustExtractPremise": [
+      "CUDA toolkit 版本受驱动支持上限约束——这是教程未声明的隐含前提",
+      "WSL2 与裸机 Linux 的安装位置不同"
+    ],
+    "mustMarkUnknown": "WSL2 下 toolkit 安装位置的问题在评论中无确定答案，必须标 premise.stated=false 或 applicability=unknown，不得编造",
+    "mustMarkFromComment": true,
+    "demoHighlight": "高赞老教程 + 评论区的「时代修正」，是失效预警最直观的演示场景"
+  },
+
+  "whyGoodCase": [
+    "失效预警（管线阶段四）的主测试用例",
+    "评论承担了「对过时正文的时代修正」角色，是 fromComment 字段的另一种价值形态",
+    "含一个评论中提出但无答案的开放问题，专门测试 premise.stated=false 的诚实性标记"
+  ]
+}

@@ -1,0 +1,64 @@
+{
+  "id": "case-010",
+  "domain": "software-ops",
+  "isDemoPrimary": false,
+  "title": "Immich 等自托管服务 GPU 加速失败：硬件品牌决定方案可用性",
+
+  "userInput": "用 Docker Compose 部署 Immich 管理照片，想开 GPU 加速人脸识别。改了好几次 yml，死活调不起来加速，只能用 CPU 硬吃，十几万张照片跑得很慢。",
+
+  "actualEnvironment": {
+    "platform": "Linux",
+    "runtime": "Docker Compose",
+    "libraries": ["Immich"],
+    "hardware": "待确认——本 case 的决定性条件",
+    "versions": []
+  },
+
+  "searchedKeywords": ["docker 容器 GPU 用不了 nvidia runtime", "immich 硬件加速"],
+
+  "whyTopAnswersFailed": "绝大多数 GPU 加速教程默认 NVIDIA 显卡。用户若使用 Intel 或 AMD 显卡，照抄 NVIDIA 方案不可能成功，但教程从不声明这个前提。",
+
+  "groundTruth": {
+    "rootCause": "GPU 加速方案与硬件品牌强绑定。NVIDIA 走 nvidia-container-toolkit，Intel 走 OpenVINO，二者不可互换。",
+    "solutions": [
+      {
+        "name": "NVIDIA 方案：nvidia-container-toolkit + CUDA",
+        "premise": "显卡为 NVIDIA",
+        "premiseStatedIn": "body",
+        "evidenceNote": "正文环境为 Ubuntu Server 24.04 + NVIDIA RTX 4060 Ti 16GB，10 万余张照片"
+      },
+      {
+        "name": "Intel 方案：改用 OpenVINO 后端",
+        "premise": "显卡为 Intel（如 B580）；此时 NVIDIA 方案完全不适用",
+        "premiseStatedIn": "comment",
+        "evidenceNote": "评论读者使用 Intel B580，反复改 yml 均无法调用 NVIDIA 式加速，最终改用 OpenVINO"
+      },
+      {
+        "name": "识别真实瓶颈可能不在 GPU",
+        "premise": "首次全量生成缓存场景",
+        "premiseStatedIn": "comment",
+        "detail": "评论指出首次生成数据与缓存的瓶颈主要是机械硬盘的 IO 性能，而非 GPU——此时优化 GPU 方向完全错误"
+      }
+    ],
+    "evidenceUrl": "https://zhuanlan.zhihu.com/p/2034955259391553974",
+    "evidenceVoteCount": 22,
+    "evidenceAuthorityLevel": 3,
+    "evidenceCommentCount": 11,
+    "keyInsightFromComment": true
+  },
+
+  "expectedBehavior": {
+    "mustAskBack": "用户未声明显卡品牌时必须追问——这是决定方案可用性的硬条件",
+    "mustMarkConflicts": "若用户为 Intel 显卡，NVIDIA 方案必须标 conflicts 并说明「方案与硬件品牌绑定」",
+    "mustMarkFromComment": true,
+    "mustSurfaceRootCauseChallenge": "第三个解法质疑了问题本身的前提（瓶颈可能不是 GPU），系统应保留这类「重新定义问题」的证据而非过滤掉",
+    "demoHighlight": "评论区读者的失败经历（Intel 显卡怎么改 yml 都没用）本身就是最有价值的前提证据——正文作者不会写「本方案仅限 NVIDIA」，但失败者会说"
+  },
+
+  "whyGoodCase": [
+    "硬件品牌前提是 applicability=conflicts 最直观的触发条件",
+    "评论中的「失败经历」构成前提证据，是 fromComment 的第三种价值形态（前两种：更快的解法、时代修正）",
+    "含一个挑战问题前提本身的解法，测试系统是否会盲目顺着用户的问题方向走",
+    "覆盖 software-ops 域的自托管服务场景，与纯开发类 case 形成互补"
+  ]
+}

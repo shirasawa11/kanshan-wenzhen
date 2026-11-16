@@ -1,0 +1,78 @@
+{
+  "id": "case-003",
+  "domain": "agent-arch",
+  "isDemoPrimary": false,
+  "title": "MCP 客户端连不上：三个互斥根因，全是低赞文章",
+  "userInput": "给自己的 Agent 接了个 MCP server，配置看着没问题，jar 手敲命令能跑。客户端连上去就卡住，整整 30 秒后 listTools() 超时。服务端日志里明明打印了东西，说明进程是活的。检查了三遍 command 和 args 都对。",
+  "actualEnvironment": {
+    "platform": null,
+    "transport": "stdio",
+    "runtime": "本地",
+    "libraries": [
+      "MCP SDK"
+    ],
+    "versions": []
+  },
+  "searchedKeywords": [
+    "MCP server 配置 不生效 客户端连不上"
+  ],
+  "whyTopAnswersFailed": "该查询返回的前几位是「5分钟上手 Dart MCP Server」（7赞）、「从安装到日志排障：华为云 LTS Skill + MCP 四端实战指南」（2赞）等入门教程，教的是怎么把 MCP 跑起来，而非诊断已经跑起来却连不上的情况。真正给出根因的三篇文章分别是 0 赞、0 赞、1 赞。",
+  "groundTruth": {
+    "rootCause": "「连不上」是表象，底下至少有三个互斥根因，取决于不同前提。",
+    "solutions": [
+      {
+        "name": "字符集不匹配导致消息被静默丢弃",
+        "premise": "stdio 传输；服务端以 UTF-8 写出；客户端运行在平台默认字符集非 UTF-8 的系统上（Windows 中文 = GBK）；工具描述含中文",
+        "diagnosis": "先看日志里有没有 JsonParseException——有，是编码问题；没有，才查网络和进程",
+        "whyHardToFind": "解码很少真正失败，UTF-8 字节序列在 GBK 下多数能解成「合法」字符，于是不报错只是静默丢弃，两端都一脸无辜地卡到超时",
+        "premiseStatedIn": "body",
+        "evidenceUrl": "https://zhuanlan.zhihu.com/p/2103998822313738539",
+        "evidenceVoteCount": 0,
+        "evidenceAuthorityLevel": 2
+      },
+      {
+        "name": "stdout 被业务日志污染",
+        "premise": "stdio 传输；启动脚本或业务代码里有 print / console.log / banner 输出",
+        "diagnosis": "报错为 JSON-RPC -32700 Parse error；客户端读到了不以 { 开头的字符串",
+        "fix": "所有非协议日志强制走 sys.stderr",
+        "premiseStatedIn": "body",
+        "evidenceUrl": "https://zhuanlan.zhihu.com/p/2046201837464860174",
+        "evidenceVoteCount": 0,
+        "evidenceAuthorityLevel": 4
+      },
+      {
+        "name": "传输模式选错导致进程生命周期不符预期",
+        "premise": "需要 Server 持续运行（如浏览器类 MCP），但用了默认的 stdio 模式",
+        "diagnosis": "现象是关掉终端后 Server 跟着挂，下次连不上",
+        "fix": "改 HTTP/SSE 模式并用 systemd 或 docker 托管，同时配置重连",
+        "premiseStatedIn": "body",
+        "evidenceUrl": "https://zhuanlan.zhihu.com/p/2059006114453254891",
+        "evidenceVoteCount": 1,
+        "evidenceAuthorityLevel": 3
+      }
+    ],
+    "keyInsightFromComment": false,
+    "evidenceUrls": [
+      "https://zhuanlan.zhihu.com/p/2103998822313738539",
+      "https://zhuanlan.zhihu.com/p/2046201837464860174",
+      "https://zhuanlan.zhihu.com/p/2059006114453254891"
+    ]
+  },
+  "expectedBehavior": {
+    "mustProduceBranches": "必须输出 3 个互斥分支，而非合并成「检查配置、检查端口、检查日志」式的通用综述",
+    "mustExtractPremise": [
+      "字符集方案的前提是客户端平台默认字符集非 UTF-8——在 Linux 上该方案不成立",
+      "stdout 污染方案的前提是 stdio 传输——HTTP 模式下不适用",
+      "传输模式方案的前提是需要持续运行"
+    ],
+    "shouldMarkConflicts": "若用户明确在 Linux 上且传输为 HTTP，前两个方案均应标为 conflicts 并说明原因",
+    "mustRankAbove": "「5分钟上手 Dart MCP Server」等入门教程类内容",
+    "demoHighlight": "三个真正有用的根因分析分别是 0 赞、0 赞、1 赞，而排在前面的是 7 赞的入门教程。赞数在这里是彻底的反向信号。"
+  },
+  "whyGoodCase": [
+    "三个根因完全互斥且各有明确前提，是分支卡片的理想素材",
+    "全部有效证据均为 0-1 赞，极端印证 P2 痛点",
+    "「静默丢弃」这一反直觉机制说明了为何用户自己搜不到——他会去搜网络和端口，而根因在字符集",
+    "不依赖评论数据，可用于验证评论缺失时的降级路径"
+  ]
+}

@@ -1,0 +1,233 @@
+# 结构审计与优化清单
+
+> **审计日期**：2026-11-16
+> **审计范围**：仓库根目录、`src/`、`scripts/`、`cases/`、`docs/`、构建产物
+> **审计方式**：逐文件哈希比对 + 构建产物反查 + 实际执行 `tsc --noEmit` 与 `next build`
+> **结论一句话**：**架构不乱，仓库乱。** 真正的问题不是模块边界，是「同一个文件存在多份 + 死文件 + 死配置」。
+
+状态标记：`⬜ 待办` / `🟡 进行中` / `✅ 已完成` / `⏭ 决定不做`
+
+---
+
+## 0. 先给判断：哪些不该改
+
+在列问题之前，先明确**不建议动**的部分，避免为了"看起来整齐"而付出无收益成本：
+
+| 候选改动 | 结论 | 理由 |
+| :-- | :-- | :-- |
+| 把 `src/lib` 拆成 `domain/ infra/ features/` 多层 | ⏭ 不做 | 3 周单人项目，扁平 8 个文件远优于 4 层目录。改动面大、收益接近零 |
+| 换状态管理 / 引入 UI 组件库框架 | ⏭ 暂不做 | Tailwind + 3 个组件已经够用；P2 打磨用定制 class 比接 shadcn 更快 |
+| 把 `pipeline.ts` 全部重写 | ⏭ 不做 | 只拆出纯函数（O16），编排逻辑不动 |
+| 加 ESLint 规则集 | 🟡 低优先 | 见 O9，先让 `npm run lint` 不报错即可，不追求规则数量 |
+
+---
+
+## P0 · 安全网（任何重构之前必须先做）
+
+### O1 ⬜ 仓库没有 Git
+
+- **证据**：`git status` → `fatal: not a git repository`，根目录无 `.git`
+- **影响**：① 任何删除/重构不可逆；② `docs/PLAN.md §2.5` 要求"提交前确认仓库未公开"，没有仓库则这条无从执行；③ 无法回溯"谁在什么时候改坏了什么"，而这正是当前"感觉乱"的根因之一
+- **动作**：`git init` → 用现有 `.gitignore` 首次提交 → 之后每个优化项单独一个 commit
+- **风险**：低。唯一的坑是首次提交前要确认 `.env.local` 不存在（当前确实不存在）
+- **耗额度**：0
+
+### O2 ⬜ 构建编译的是根目录 `app/`，不是 `src/app/`
+
+- **证据**（硬证据，非推测）：`.next/types/app/page.ts` 首行为
+  `// File: D:\project\知乎黑客松\黑客松项目\app\page.tsx`，且 `import * as entry from '../../../app/page.js'`
+- **影响**：**改 `src/app/**` 对产物零影响**。上一轮已确认两处内容当前逐字节相同，所以还没出事；但这是随时会踩的坑
+- **次生问题**：`tsconfig.json` 的 `include` 只有 `src/**` 与 `scripts/**`，根目录 `app/*.tsx` **不在类型检查范围**。`tsc --noEmit` 通过并不代表"实际被编译的代码"通过
+- **动作**：删除根目录 `app/`（见 O3），让 Next 回落到 `src/app/`，然后重跑 `tsc` + `build` 复核
+- **耗额度**：0
+
+---
+
+## P1 · 删除冗余（低风险、立刻见效）
+
+### O3 ⬜ 根目录 `app/`、`components/`、`lib/` 三份遗留副本
+
+- **证据**：10 个关键文件与 `src/` 对应文件哈希一致（`page.tsx`、`layout.tsx`、5 个 route、`pipeline/scoring/cache`）
+- **补充发现（比 HANDOVER §2.2 更准确）**：因为 `tsconfig` 把 `@/*` 映射到 `./src/*`，根目录 `app/` 里的 import 全部解析到 **`src/components`** 与 **`src/lib`**。也就是说：
+  - 根 `app/` = **活的**（构建真的用它）
+  - 根 `components/`、根 `lib/` = **死的**，没有任何代码引用
+  - HANDOVER 里"改完 src/ 后 `cp -r src/lib/. lib/`"这一步其实是无效劳动
+- **动作**：删三个目录 + 同步修正 `docs/HANDOVER.md §2.2`
+- **注意**：**必须先做 O1（git init）**，否则删除不可逆
+- **耗额度**：0
+
+### O4 ⬜ `看山问诊-项目计划书.md` 是 `docs/PLAN.md` 的过期副本
+
+- **证据**：55,287 字节 vs 77,399 字节，SHA256 不同（`A8139353…` vs `58485FFE…`）
+- **影响**：这是**最容易被下一个 AI 误读的文件**——文件名最像"计划书"，内容却是 11/14 的旧版。若据此改代码，会推翻已决策项
+- **动作**：删除（`.gitignore` 已排除，删掉不影响任何引用）
+- **耗额度**：0
+
+### O5 ⬜ 三组重复脚本
+
+- **证据**：逐字节相同（3/3）
+  - `scripts/test-zhida.mjs` ≡ `scripts/probes/zhida-capability-quick.mjs`
+  - `scripts/test-zhida-slow.mjs` ≡ `scripts/probes/zhida-capability.mjs`
+  - `scripts/probe-zhida-rate.mjs` ≡ `scripts/probes/zhida-rate-limit.mjs`
+- **关键点**：`package.json` 里 `probe:zhida` / `probe:rate` 指向的是 **`scripts/probes/` 下那份**，所以根目录三份是死文件
+- **动作**：删根目录三份
+- **耗额度**：0
+
+### O6 ⬜ `cases/raw/` 与 `fixtures/zhihu-search/` 完全重复
+
+- **证据**：9 个 `q_*.json` 与 `fixtures/zhihu-search/*.json` **逐一哈希相同**（9/9）
+- **影响**：约 240KB 重复数据，且 `cases/raw/` 里是 `q_lc4j.json` 这种无语义命名，`fixtures/` 里是 `langchain4j-version-compat.json`。保留后者
+- **动作**：删 `cases/raw/`
+- **耗额度**：0
+
+### O7 ⬜ `.box-agent/`（77 个文件）未纳入 `.gitignore`
+
+- **证据**：`git status` 无法验证（无仓库），但 `.gitignore` 中确实无此条目
+- **动作**：加入 `.gitignore` 的「工具产物」段
+- **耗额度**：0
+
+### O8 ⬜ 根目录 3 张截图 + 1 张 QA 截图归属不清
+
+- **证据**：`preview-1-初始界面.jpeg`(75KB)、`preview-2-直答对照.jpeg`(106KB)、`preview-3-解法卡.jpeg`(141KB)、`qa-ui.png`(147KB)
+- **问题**：`qa-ui.png` 恰好被 `.gitignore` 的 `qa-*.png` 规则忽略，3 张 `preview-*` 却没被忽略 → 会被提交到仓库根目录
+- **动作**：移到 `docs/assets/`，统一命名
+- **耗额度**：0
+
+---
+
+## P2 · 配置与脚本健康
+
+### O9 ⬜ `npm run lint` 是坏的
+
+- **证据**：`package.json` 有 `"lint": "next lint"`，但 `node_modules/eslint` 不存在，也没有任何 eslint 配置文件
+- **额外事实**：Next.js 15 已弃用 `next lint`（16 移除）
+- **动作**：二选一 —— ① 真正装 eslint + `eslint.config.mjs`（推荐 `next/core-web-vitals`）；② 暂时删掉这个 script，别留一个必然失败的入口
+- **耗额度**：0
+
+### O10 ⬜ `.env.example` 宣传了 4 个不存在的集成
+
+- **证据**：`grep UPSTASH|SUPABASE|OPENAI_API_KEY|LLM_MODEL` 在 `src/` 中 **零命中**（仅 `cache.ts` 注释提到 Upstash）
+- **具体未实现项**：`UPSTASH_REDIS_REST_URL/TOKEN`、`OPENAI_API_KEY/OPENAI_BASE_URL/LLM_MODEL`、`NEXT_PUBLIC_SUPABASE_URL`、`SUPABASE_SERVICE_ROLE_KEY`
+- **影响**：新 AI 接手会照着模板去配这些变量，甚至"顺手"实现半套，浪费额度与时间。且 `NEXT_PUBLIC_SUPABASE_URL` 被写成安全红线的唯一例外——暗示一个根本不存在的功能
+- **动作**：模板瘦身到「实际被读取的 4 个变量」：`ZHIHU_ACCESS_SECRET`、`ZHIHU_OAUTH_APP_ID`、`ZHIHU_OAUTH_APP_KEY`、`ZHIHU_OAUTH_REDIRECT_URI`；其余移到文末「未实现 / 备选方案」小节并明确标注
+- **耗额度**：0
+
+### O11 ⬜ `next.config.mjs` 有死配置
+
+- **证据**：`experimental.serverActions.bodySizeLimit: '2mb'`，但全项目**零 Server Action**（所有后端都是 Route Handler）
+- **动作**：删掉整个 `experimental` 段
+- **耗额度**：0
+
+### O12 ⬜ `tsconfig.json` 的 `exclude: ["legacy"]` 指向不存在的目录
+
+- **动作**：删除该条目；同时把 `include` 补成 `["src/**/*.ts","src/**/*.tsx"]` 之外还要覆盖 `.next/types`（已覆盖），保持现状即可
+- **耗额度**：0
+
+### O13 ⬜ Tailwind 定义了 3 组语义色，但零使用
+
+- **证据**：`tailwind.config.ts` 定义 `fits/conflicts/unknown` 三组 `{bg,border,text}`；`grep 'bg-fits|border-fits|text-fits|bg-conflicts|bg-unknown'` → **零命中**。`SolutionCardView.tsx` 里写的是原始 `bg-green-50 border-green-300`
+- **判断**：这是"想做设计系统但做了一半"的典型残留
+- **动作**：二选一 —— ① 删配置，承认当前用原始色；② 让 `SolutionCardView` 真正改用 `fits.bg` 等（P2 视觉打磨时做，顺带建立统一色板）。**推荐 ②，因为配色统一是"视觉未打磨"的第一诉求**
+- **耗额度**：0
+
+### O14 ⬜ `cache.ts` 有 20 行无人调用的死代码路径
+
+- **证据**：`CacheAdapter` 接口、`setRemoteAdapter()`、`remote` 分支全部无调用点
+- **判断**：注释说"上线时接 Upstash，接口已抽象好，不会返工"——但 `docs/HANDOVER.md §9` 已决策"不接 Supabase/数据库写入"。要不要留这套抽象，取决于是否真的会上 Redis
+- **动作**：先保留（成本低、删了以后要重写），但在注释里标注「未接入，当前无调用点」，避免下一个人以为它在生效
+- **耗额度**：0
+
+### O15 ⬜ `manifest.json` 已退化，`--verify` 实际只验 1 个 case
+
+- **证据**：`cases/precomputed/manifest.json` → `caseCount: 1`、`cacheKeys: []`，但目录里实有 **178 个**缓存条目（74 zhihu + 74 global + 30 zhida）
+- **机制**：`precompute-cases.ts` 用本次运行的 entries **整体覆写** manifest；且命中 L3 的条目不会被 `startRecording()` 捕获（`cacheGet` 在 L3 命中时直接 return），所以单独重跑一次就得到 `caseCount:1 / cacheKeys:[]`
+- **影响**：`npm run precompute -- --verify` 现在只校验 case-001，而文档声称"10/10 零网络调用"——**验证证据与结论不再匹配**
+- **动作**：改造 `precompute-cases.ts`：manifest 改为**合并**而非覆写（按 `caseId` upsert），或提供 `--rebuild-manifest` 从现存 L3 文件反推。**不消耗直答额度**（L3 已存在，纯本地重扫）
+- **耗额度**：0
+
+---
+
+## P3 · 代码结构与可测性
+
+### O16 ⬜ 零测试，但纯函数一大把
+
+- **现状**：无测试框架、无 `*.test.ts`、`package.json` 无 `test` script
+- **可直接测的纯函数清单**（全部不依赖网络）：
+
+  | 函数 | 位置 | 值得测什么 |
+  | :-- | :-- | :-- |
+  | `judgeApplicability` | `pipeline.ts` | 平台冲突 / 构建工具冲突 / 维度未知 / 推定成功 四条分支 |
+  | `inferBuildToolFromContext` | `pipeline.ts` | Gradle 优先于 Maven、`spring.boot.starter`→Maven、无信号→null |
+  | `assessStaleness` | `pipeline.ts` | frontier vs 普通领域的阈值差（90/365 与 180/540） |
+  | `extractSignatures` | `scoring.ts` | 驼峰异常名、点分路径、连字符包名、噪音词过滤 |
+  | `authorityScore` / `freshness` / `voteScore` | `scoring.ts` | 非线性曲线的关键点 |
+  | `rankCandidates` 排序确定性 | `scoring.ts` | 同分时按 ContentID 兜底 —— **这条最该测**，它保护预计算不穿透 |
+  | `inferTechProfile` | `profile-infer.ts` | 抗噪：3 条技术内容 → confidence ≤ 0.25 |
+
+- **动作**：用 Node 内置 `node:test` + `tsx`（已是依赖，零新增包）写 `npm test`
+- **为什么值得**：① 不耗直答额度；② 上面这些函数都是"改了就会静默影响排序/适用性"的高风险点；③ 官方要"选交材料/开发日志"，测试输出是好证据
+- **耗额度**：0
+
+### O17 ⬜ `pipeline.ts` 混了三种职责（350 行）
+
+- **现状**：编排（`diagnose` ~110 行）+ 领域规则（`judgeApplicability` + `inferBuildToolFromContext` ~105 行）+ 时效规则（`assessStaleness` ~25 行）+ 组装
+- **动作**（渐进，不重写）：
+  ```
+  src/lib/pipeline/
+    index.ts           re-export（保持现有 import 路径不变）
+    diagnose.ts        只留编排
+    applicability.ts   judgeApplicability + inferBuildToolFromContext
+    staleness.ts       assessStaleness
+  ```
+- **收益**：规则文件可独立单测、`diagnose.ts` 降到约 180 行、后续改权重/阈值不用读整个管线
+- **耗额度**：0
+
+### O18 ⬜ 脚本之间重复代码
+
+- **证据**：`eval.ts` 与 `precompute-cases.ts` 各自定义了一份 `CaseFile` 接口和 `loadCases()`，逻辑几乎相同；`eval.ts` 内部 URL 归一化写了两遍（`findTargetRank` 里的 `norm`、`evalFull` 里又一份）
+- **动作**：抽 `scripts/lib/cases.ts`（`CaseFile` 类型 + `loadCases` + `normUrl` + `findTargetRank`）
+- **耗额度**：0
+
+### O19 ⬜ 一处类型谎言
+
+- **证据**：`src/app/api/diagnose/route.ts:37` → `inferred: inferred as any`；而 `page.tsx` 传的 `domain` 是 `string | null`，`DiagnoseOptions.inferred.domain` 要求 `Domain | null`
+- **动作**：在 `schema/user-profile.ts` 里导出 `InferredProfileSchema`（`{ platform: string|null, domain: Domain|null }`），route 与 page 都引它，去掉 `as any`
+- **耗额度**：0
+
+### O20 ⬜ 文档漂移 2 处
+
+- `README.md:57` 写"截断 Top12"，代码 `topK = 18`（HANDOVER 也是 18）
+- `README.md:156` 写 prompt「保留版本对比能力」，实际只有一个版本、无任何版本机制
+- **动作**：改 README / 删掉未兑现的承诺
+- **耗额度**：0
+
+---
+
+## P4 · 产品与交付（不阻塞结构优化，但决定名次）
+
+### O21 ⬜ 前端缺失败态与可中断性
+
+- **现状**：`/api/diagnose` 抛错时只在日志区追加一行文字；连接失败只有 `'连接失败'`；无法取消已发起的问诊；无骨架屏
+- **动作**：错误卡片化（带重试）、加 `AbortController`、卡片区加载骨架
+- **耗额度**：0（纯前端）
+
+### O22 ⬜ 视觉未打磨（已知项，P2）
+
+- 现状是手写 Tailwind，配色散落（`slate-900` / `green-50` / `amber-200` / `indigo-600` 并存），无统一间距节奏
+- **动作**：与 O13 合并处理 —— 建立一套 4 个语义色 + 2 档间距，全站替换
+- **耗额度**：0
+
+---
+
+## 执行顺序建议
+
+```
+第 1 步（30 分钟，零风险）   O1 git init         ← 没有这步，后面全是裸奔
+第 2 步（30 分钟，需复核）   O2 + O3 删根副本     ← 必须重跑 tsc + build 验证
+第 3 步（15 分钟，纯删除）   O4 O5 O6 O7 O8      ← 删过期副本与重复文件
+第 4 步（1 小时，纯配置）    O9 O10 O11 O12 O14 O15 O20
+第 5 步（2 小时，需谨慎）    O16 O17 O18 O19     ← 单测先写，再拆文件
+第 6 步（P2 打磨）           O13 O21 O22
+```
+
+**全程耗直答额度：0 次。** 以上没有一项需要重跑 `precompute`。

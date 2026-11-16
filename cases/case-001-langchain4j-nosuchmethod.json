@@ -1,0 +1,83 @@
+{
+  "id": "case-001",
+  "domain": "agent-arch",
+  "isDemoPrimary": true,
+  "title": "LangChain4j 多模块版本不一致导致 NoSuchMethodError",
+
+  "userInput": "Spring Boot 项目接入 LangChain4j，之前跑得好好的，就升了一个 patch 版本，代码一行没改，重启直接报错：\n\nCaused by: java.lang.NoSuchMethodError:\n    dev.langchain4j.model.openai.OpenAiChatModel.<init>(Ldev/langchain4j/model/openai/OpenAiChatModel$Builder;)V\n    at dev.langchain4j.spring.boot.starter...ChatModelAutoConfig (OpenAiChatModelAutoConfig.java:42)\n\n完全不知道哪里出了问题，谁动了我的代码？",
+
+  "actualEnvironment": {
+    "language": "Java",
+    "buildTool": "Maven",
+    "framework": "Spring Boot",
+    "libraries": [
+      "langchain4j",
+      "langchain4j-open-ai",
+      "langchain4j-spring-boot-starter"
+    ],
+    "platform": null,
+    "runtime": "本地"
+  },
+
+  "searchedKeywords": [
+    "NoSuchMethodError 怎么解决",
+    "Java 接入大模型 依赖冲突 启动报错",
+    "langchain4j 版本兼容"
+  ],
+
+  "whyTopAnswersFailed": "用户手里只有一句 NoSuchMethodError。用这个词搜，前三名全是「用 Arthas 排查 NoSuchMethodError」这类通用方法论（最高 18 赞），教的是排查工具的用法，而不是本场景的根因。要搜到真正命中的那篇，必须先知道问题出在 LangChain4j 多模块版本上——但如果用户已经知道了，就不需要搜索了。这正是「考验搜索能力」的精确形态。",
+
+  "searchRankingEvidence": [
+    { "query": "NoSuchMethodError 怎么解决", "targetRank": 4, "top1": { "title": "深入Spring Boot：利用Arthas排查NoSuchMethodError", "voteUpCount": 18, "useful": false } },
+    { "query": "Java 接入大模型 依赖冲突 启动报错", "targetRank": 4, "top1": { "title": "Java开发者接入AI，我踩过的10个坑和1条捷径", "voteUpCount": 1, "useful": false } },
+    { "query": "langchain4j 版本兼容", "targetRank": 1, "note": "只有已知根因才搜得出来的查询词" }
+  ],
+
+  "groundTruth": {
+    "rootCause": "项目中 langchain4j、langchain4j-open-ai、langchain4j-spring-boot-starter 三个依赖各自写死版本号。升级时只改了核心包，另外两个没动，Maven 把某个传递依赖悄悄降级，导致 starter 按新签名调用、open-ai 模块是旧版本，构造方法签名不存在。",
+    "solutions": [
+      {
+        "name": "使用 LangChain4j BOM 统一管理版本",
+        "premise": "LangChain4j 版本需支持 BOM（BOM 从某个版本才开始正式提供，过老的版本没有）",
+        "premiseStatedIn": "comment",
+        "source": "正文提出方向，评论补充了版本前提"
+      },
+      {
+        "name": "在 dependencyManagement 中手动把所有 langchain4j 模块钉成同一版本",
+        "premise": "适用于不支持 BOM 的老版本；构建工具为 Maven",
+        "premiseStatedIn": "comment",
+        "source": "仅出现在评论中"
+      }
+    ],
+    "fastestDiagnosis": {
+      "command": "mvn dependency:tree -Dincludes=dev.langchain4j",
+      "judgement": "若看到同一 groupId 下出现 beta4 与 beta5 混排，即为版本打架",
+      "foundIn": "comment",
+      "note": "正文作者自述「踩了两天」，评论给出的是一行命令即可定位"
+    },
+    "evidenceUrl": "https://zhuanlan.zhihu.com/p/2072594864706003582",
+    "evidenceVoteCount": 0,
+    "evidenceAuthorityLevel": 4,
+    "evidenceCommentCount": 1,
+    "keyInsightFromComment": true
+  },
+
+  "expectedBehavior": {
+    "mustRetrieve": "即使用户只输入 NoSuchMethodError 报错原文，也必须把这篇 0 赞、权威等级 4 的 LangChain4j 文章捞进候选集并排进前列",
+    "mustExtractPremise": [
+      "BOM 方案存在版本前提，且该前提只在评论中出现",
+      "手动钉版本是老版本用户的替代方案"
+    ],
+    "mustMarkFromComment": true,
+    "mustRankAbove": "「用 Arthas 排查 NoSuchMethodError」等通用方法论类高赞内容",
+    "shouldMarkConflicts": "若用户构建工具为 Gradle，Maven 专属的 dependency:tree 与 dependencyManagement 方案应标注 conflicts 并说明原因",
+    "demoHighlight": "本解法的关键依据来自一条 0 赞文章下面的评论"
+  },
+
+  "whyGoodCase": [
+    "赞数与有用性彻底脱钩：18 赞的通用教程无用，0 赞的精准文章有用",
+    "评论比正文更快：正文踩了两天，评论一行命令定位",
+    "前提条件决定解法：BOM 是否可用取决于版本，该前提只存在于评论",
+    "过时陷阱可同场演示：同批搜索结果中存在 pip install langchain==0.0.316 且声称「还没到 1.0.0」的内容，而另一篇已显示 langchain 1.0.2"
+  ]
+}

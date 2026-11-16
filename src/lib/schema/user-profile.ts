@@ -1,0 +1,72 @@
+import { z } from 'zod';
+
+/**
+ * 用户环境画像
+ *
+ * 来源有二：
+ *   1. 从用户输入中抽取（管线阶段一）
+ *   2. OAuth 授权后从收藏/创作推断（P3 加分项）
+ *
+ * 它是 applicability 判定的基准：解法的 premise 与此对齐，
+ * 产出 fits / conflicts / unknown。
+ */
+
+export const DomainSchema = z.enum([
+  'software-ops',  // 软件操作
+  'llm',           // 大语言模型
+  'agent-arch',    // Agent 架构
+  'other',
+]);
+export type Domain = z.infer<typeof DomainSchema>;
+
+export const UserProfileSchema = z.object({
+  /** 症状的规范化描述 */
+  symptom: z.string(),
+  /** 原始报错文本（若有） */
+  rawError: z.string().nullable().default(null),
+
+  environment: z.object({
+    /** 用户声明的版本信息 */
+    versions: z.array(z.string()).default([]),
+    /** Windows / macOS / Linux / WSL2 等；未声明为 null */
+    platform: z.string().nullable().default(null),
+    /** 本地 / Docker / 云端；未声明为 null */
+    runtime: z.string().nullable().default(null),
+    /** 构建工具，如 Maven / Gradle / npm / pip */
+    buildTool: z.string().nullable().default(null),
+    /** 硬件信息，如 NVIDIA / Intel / AMD 显卡 —— case-010 证明这是硬条件 */
+    hardware: z.string().nullable().default(null),
+  }),
+
+  /**
+   * 已尝试过的方案。
+   * 很重要：用户试过的不应再被推荐为首选，这是与通用搜索的直观差异。
+   */
+  tried: z.array(z.string()).default([]),
+
+  domain: DomainSchema.default('other'),
+
+  /**
+   * ★ 缺失的关键条件
+   *
+   * 非空时，管线阶段一应主动追问一句，形成「问诊感」。
+   * case-004 / 009 / 010 专门测试这个能力。
+   */
+  missingCritical: z.array(z.string()).default([]),
+});
+export type UserProfile = z.infer<typeof UserProfileSchema>;
+
+/** 阶段一的完整输出：画像 + 多角度检索词 */
+export const DeconstructResultSchema = z.object({
+  profile: UserProfileSchema,
+  /**
+   * 多角度检索词，6-8 条。
+   *
+   * ★ 这是绕开 zhihu_search「Count≤10 且不可翻页」限制的唯一途径，
+   *   也是产品价值主张本身——用户不会搜，所以搜不到那条小众帖。
+   *
+   * 建议切面：报错原文 / 症状白话 / 组件+版本 / 同类问题 / 替代方案名 / 原理层
+   */
+  queries: z.array(z.string()).min(1).max(10),
+});
+export type DeconstructResult = z.infer<typeof DeconstructResultSchema>;

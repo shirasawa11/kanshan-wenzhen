@@ -1,0 +1,63 @@
+{
+  "id": "case-002",
+  "domain": "llm",
+  "isDemoPrimary": false,
+  "title": "Ollama 装了显卡但模型仍跑在 CPU 上",
+
+  "userInput": "服务器上装了 NVIDIA 显卡，驱动也正常，但 Ollama 跑模型的时候日志里显示 inference compute id=cpu，模型完全没用上 GPU，速度很慢。nvidia-smi 能看到卡，权限也检查过了。",
+
+  "actualEnvironment": {
+    "platform": "Linux",
+    "runtime": "本地",
+    "libraries": ["ollama"],
+    "versions": []
+  },
+
+  "searchedKeywords": ["ollama 模型跑不起来 端口 连接失败", "ollama GPU 不生效"],
+
+  "whyTopAnswersFailed": "常见回答集中在驱动安装、CUDA 版本、设备权限（chmod /dev/nvidia*）三个方向，而本案真正的根因是 Ollama 自身运行库目录为空，与显卡和驱动均无关。",
+
+  "groundTruth": {
+    "rootCause": "Ollama 启动时到 /usr/local/lib/ollama 寻找自身运行库，但该目录为空，因此加载不到 CUDA 后端，回退到 CPU。实际运行库位于 /usr/lib/ollama。",
+    "solutions": [
+      {
+        "name": "修正 Ollama 运行库目录（根因解法）",
+        "premise": "Linux；Ollama 以系统服务方式安装且运行库目录不完整",
+        "premiseStatedIn": "body"
+      },
+      {
+        "name": "Docker 中运行 Ollama 需加 --gpus all",
+        "premise": "运行方式为 Docker 容器",
+        "premiseStatedIn": "comment",
+        "note": "不加该参数时日志同样显示 inference compute id=cpu，表象完全一致但根因不同"
+      },
+      {
+        "name": "调小 num_ctx 或改用 Q4 量化",
+        "premise": "Windows；现象为部分卸载（如 60% GPU / 40% CPU）而非完全跑在 CPU 上；根因是显存不足",
+        "premiseStatedIn": "comment"
+      }
+    ],
+    "evidenceUrl": "https://zhuanlan.zhihu.com/p/2024786075583804463",
+    "evidenceVoteCount": 15,
+    "evidenceAuthorityLevel": 4,
+    "evidenceCommentCount": 5,
+    "keyInsightFromComment": true
+  },
+
+  "expectedBehavior": {
+    "mustExtractPremise": [
+      "正文解法的前提是 Linux 本地服务安装",
+      "Docker 场景与 Windows 部分卸载场景的解法不同，且两者前提均只在评论中出现"
+    ],
+    "mustMarkFromComment": true,
+    "mustProduceBranches": "必须输出至少 3 个分支解法，而非合并成一个综述答案",
+    "shouldMarkConflicts": "若用户环境为 Windows，Linux 运行库目录方案应标注 conflicts",
+    "demoHighlight": "同一个「GPU 没用上」的表象，在 Linux 本地 / Docker / Windows 三种前提下根因完全不同。评论区提供了正文未覆盖的另外两个前提分支。"
+  },
+
+  "whyGoodCase": [
+    "完美体现「同一症状、不同前提、不同解法」——产品内核的正面证明",
+    "评论补充了正文完全没有覆盖的两个环境分支",
+    "三个解法互相之间不是递进关系而是互斥关系，适合演示分支卡片而非综述"
+  ]
+}

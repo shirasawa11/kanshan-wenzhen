@@ -1,0 +1,46 @@
+{
+  "version": "1.0",
+  "updatedAt": "2026-11-14",
+  "description": "看山问诊 case 库索引。所有 case 均来自知乎开放平台实搜结果，原始数据保存于 cases/raw/。每个 case 含 groundTruth（已知正确答案）与 expectedBehavior（系统应有的行为），供 scripts/eval.ts 做离线评测。",
+
+  "总数": 10,
+  "领域分布": { "agent-arch": 4, "llm": 3, "software-ops": 3 },
+  "关键信息来自评论的 case": 4,
+
+  "cases": [
+    { "id": "case-001", "file": "case-001-langchain4j-nosuchmethod.json", "domain": "agent-arch", "demoPrimary": true,  "title": "LangChain4j 版本不一致致 NoSuchMethodError", "capabilities": ["冲突标注", "评论证据"] },
+    { "id": "case-002", "file": "case-002-ollama-gpu-fallback.json",      "domain": "llm",          "demoPrimary": false, "title": "Ollama 装了显卡仍跑 CPU",                "capabilities": ["分支", "冲突标注", "评论证据"] },
+    { "id": "case-003", "file": "case-003-mcp-connect-fail.json",         "domain": "agent-arch",   "demoPrimary": false, "title": "MCP 客户端连不上：三个互斥根因",        "capabilities": ["分支", "冲突标注"] },
+    { "id": "case-004", "file": "case-004-cuda-oom-scenario.json",        "domain": "llm",          "demoPrimary": false, "title": "CUDA OOM：训练与推理解法不同",          "capabilities": ["追问", "分支", "冲突标注"] },
+    { "id": "case-005", "file": "case-005-docker-gpu-staleness.json",     "domain": "software-ops", "demoPrimary": false, "title": "Docker GPU：教程前提已失效",            "capabilities": ["失效预警", "评论证据", "诚实标记"] },
+    { "id": "case-006", "file": "case-006-vllm-version-matrix.json",      "domain": "llm",          "demoPrimary": false, "title": "vLLM 启动崩溃：版本矩阵是硬前提",       "capabilities": ["失效预警"] },
+    { "id": "case-007", "file": "case-007-pip-modulenotfound.json",       "domain": "software-ops", "demoPrimary": false, "title": "pip 装了包却 ModuleNotFoundError",      "capabilities": ["分支"] },
+    { "id": "case-008", "file": "case-008-langchain-v1-migration.json",   "domain": "agent-arch",   "demoPrimary": false, "title": "LangChain 升级后 import 全失效",        "capabilities": ["失效预警", "冲突标注"] },
+    { "id": "case-009", "file": "case-009-function-calling-not-triggered.json", "domain": "agent-arch", "demoPrimary": false, "title": "function calling 不触发",        "capabilities": ["追问", "诚实标记"] },
+    { "id": "case-010", "file": "case-010-immich-gpu-vendor.json",        "domain": "software-ops", "demoPrimary": false, "title": "自托管服务 GPU 加速与硬件品牌绑定",     "capabilities": ["追问", "冲突标注", "评论证据"] }
+  ],
+
+  "能力覆盖矩阵": {
+    "主动追问（管线阶段一）": ["case-004", "case-009", "case-010"],
+    "多角度检索（管线阶段二）": ["case-001"],
+    "前提抽取与冲突标注（管线阶段三）": ["case-001", "case-002", "case-003", "case-004", "case-008", "case-010"],
+    "失效预警（管线阶段四）": ["case-005", "case-006", "case-008"],
+    "评论升格为一等证据": ["case-001", "case-002", "case-005", "case-010"],
+    "诚实标记 premise.stated=false": ["case-005", "case-009"],
+    "分支而非综述": ["case-002", "case-003", "case-004", "case-007"]
+  },
+
+  "评论证据的三种价值形态": {
+    "更快的解法": "case-001：正文踩两天，评论一行命令定位",
+    "时代修正": "case-005：正文组件已废弃，评论指出替代方案",
+    "失败经历即前提证据": "case-010：Intel 显卡用户的失败说明了正文未声明的硬件前提"
+  },
+
+  "P1 验收标准": "10 个 case 中至少 7 个能产出「前提条件准确、适用性判断正确、证据可追溯」的解法卡。",
+
+  "注意事项": [
+    "所有 groundTruth 均来自实搜到的真实内容，不得凭空添加未经验证的解法",
+    "case 中标注 premise.stated=false 的条目，系统输出也必须保持为未确认状态，不得编造",
+    "cases/raw/ 中的原始 JSON 可用作离线开发素材，避免反复调用接口触发频率限制"
+  ]
+}

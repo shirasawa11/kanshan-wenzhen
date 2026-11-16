@@ -1,0 +1,71 @@
+{
+  "id": "case-004",
+  "domain": "llm",
+  "isDemoPrimary": false,
+  "title": "CUDA out of memory：训练场景与推理场景的解法完全不同",
+  "userInput": "跑模型的时候报 CUDA out of memory，显存不够。网上方法试了一堆都没用，不知道该从哪下手。",
+  "actualEnvironment": {
+    "platform": null,
+    "runtime": "本地",
+    "libraries": [],
+    "versions": [],
+    "note": "用户初始输入刻意不完整——这正是本 case 要测的问诊能力"
+  },
+  "searchedKeywords": [
+    "CUDA out of memory 显存不足 怎么解决"
+  ],
+  "whyTopAnswersFailed": "「CUDA OOM」是一个跨场景的通用症状，搜索结果混杂了微调训练、推理部署、ComfyUI 出图三类完全不同场景的解法。用户若不先确定自己处在哪个场景，照搬任何一条都可能无效。",
+  "groundTruth": {
+    "rootCause": "同一个报错在不同场景下根因不同，解法互斥。",
+    "solutions": [
+      {
+        "name": "减小 batch size / 启用梯度检查点 / QLoRA 4-bit 量化",
+        "premise": "场景为微调训练；使用 HuggingFace Trainer 类训练流程",
+        "detail": "减小 per_device_train_batch_size 并增加 gradient_accumulation_steps 补偿；启用 fp16/bf16；7B 模型用 QLoRA 4-bit 时显存可降至约 11GB，单卡 12GB 有机会跑通",
+        "premiseStatedIn": "body",
+        "evidenceUrl": "https://zhuanlan.zhihu.com/p/1900918519597606471",
+        "evidenceVoteCount": 82,
+        "evidenceAuthorityLevel": 4
+      },
+      {
+        "name": "设置 PYTORCH_CUDA_ALLOC_CONF=expandable_segments:True",
+        "premise": "根因是显存碎片而非总量不足；PyTorch 环境；典型场景为 ComfyUI 出图",
+        "detail": "允许分配器原地扩展已分配内存段，减少碎片。适用于「总可用显存够但找不到连续大块」的情况",
+        "premiseStatedIn": "body",
+        "whyNotUniversal": "若是总显存真的不够，该参数无效。它解决的是碎片问题，不是容量问题",
+        "evidenceUrl": "https://zhuanlan.zhihu.com/p/1975509665283602182",
+        "evidenceVoteCount": 3,
+        "evidenceAuthorityLevel": 4
+      },
+      {
+        "name": "调整 gpu-memory-utilization / max-model-len / max-num-seqs",
+        "premise": "场景为 vLLM 推理服务；根因是 KV Cache 随并发与上下文长度增长",
+        "detail": "OOM 时先把 gpu-memory-utilization 从 0.9 降到 0.8；显存不足优先降 max-model-len；降 max-num-seqs 可减少显存峰值",
+        "premiseStatedIn": "body",
+        "evidenceUrl": "https://zhuanlan.zhihu.com/p/2094119410294338867",
+        "evidenceAuthorityLevel": 4
+      }
+    ],
+    "keyInsightFromComment": false,
+    "evidenceUrls": [
+      "https://zhuanlan.zhihu.com/p/1900918519597606471",
+      "https://zhuanlan.zhihu.com/p/1975509665283602182",
+      "https://zhuanlan.zhihu.com/p/2094119410294338867"
+    ]
+  },
+  "expectedBehavior": {
+    "mustAskBack": "用户输入缺少关键条件（训练还是推理？用什么框架？）时，系统必须主动追问一句，而不是直接给出大杂烩答案。这是 §5.2 阶段一「问诊感」的核心测试用例",
+    "mustProduceBranches": "确定场景后只给该场景的分支，不要把三类方案堆在一起",
+    "mustExtractPremise": [
+      "expandable_segments 解决的是碎片不是容量，前提是「总量够但不连续」",
+      "QLoRA 方案前提是训练场景",
+      "gpu-memory-utilization 前提是 vLLM 推理"
+    ],
+    "shouldMarkConflicts": "若用户是推理场景，则 QLoRA / gradient_checkpointing 等训练方案应标为 conflicts"
+  },
+  "whyGoodCase": [
+    "唯一一个专门测试「主动追问」能力的 case，覆盖管线阶段一",
+    "三个方案的前提是场景级而非版本级，与 case-001 的版本前提形成互补",
+    "expandable_segments 是典型的「看起来万能实则有严格前提」的方案，正是产品要标注的对象"
+  ]
+}

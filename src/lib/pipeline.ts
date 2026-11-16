@@ -1,0 +1,350 @@
+import { randomUUID } from 'node:crypto';
+import { multiAngleSearch, zhidaJson, type ZhihuItem } from './zhihu/client';
+import { rankCandidates } from './scoring';
+import { buildDeconstructPrompt } from './prompts/deconstruct';
+import { buildExtractPrompt, toEvidenceInput } from './prompts/extract';
+import {
+  DeconstructResultSchema,
+  type DeconstructResult,
+  type UserProfile,
+  type Domain,
+} from './schema/user-profile';
+import {
+  ExtractionResultSchema,
+  SolutionCardSchema,
+  type SolutionCard,
+  type Evidence,
+} from './schema/solution-card';
+
+/**
+ * 看山问诊 · 主管线
+ *
+ * 四阶段（计划书 §5.2），但 LLM 调用压缩为 2 次（§5.5 原则一）：
+ *   阶段一 问题解构 + 阶段二查询分解  → 直答调用 1
+ *   阶段二 多角度并行检索             → 检索接口，可并发 3
+ *   阶段三 前提抽取 + 卡片合成        → 直答调用 2
+ *   阶段三 适用性判定 + 阶段四失效预警 → 纯本地计算，不耗配额
+ */
+
+export type ProgressEvent =
+  | { type: 'deconstruct:start' }
+  | { type: 'deconstruct:done'; profile: UserProfile; queries: string[] }
+  | { type: 'search:start'; queryCount: number }
+  | { type: 'search:done'; candidateCount: number; withCommentCount: number }
+  | { type: 'rank:done'; topCount: number }
+  | { type: 'extract:start' }
+  | { type: 'extract:done'; solutionCount: number }
+  | { type: 'card'; card: SolutionCard }
+  | { type: 'error'; message: string };
+
+export interface DiagnoseOptions {
+  /**
+   * 参与抽取的候选证据数上限。
+   *
+   * 实测（§10.9）：10 个 case 中目标证据的重排名次分布在 1-17 位，
+   * topK=12 会把 case-005（第 17）与 case-010（第 12）的关键证据截断在边缘。
+   * 取 18 覆盖全部实测名次，同时控制 prompt 体积。
+   */
+  topK?: number;
+  /**
+   * 来自 OAuth 画像的环境补全（§5.4）。
+   *
+   * ★ 只填补用户**没有明说**的字段，绝不覆盖用户自己声明的信息。
+   *   这与 premise.stated 是同一套诚实原则：推断不能冒充声明。
+   */
+  inferred?: {
+    platform?: string | null;
+    domain?: Domain | null;
+  };
+  onProgress?: (e: ProgressEvent) => void;
+}
+
+export interface DiagnoseResult {
+  profile: UserProfile;
+  queries: string[];
+  candidateCount: number;
+  cards: SolutionCard[];
+}
+
+// ============================================================
+// 阶段一 + 二（前半）：解构与查询分解
+// ============================================================
+export async function deconstruct(userInput: string): Promise<DeconstructResult> {
+  const raw = await zhidaJson<unknown>(buildDeconstructPrompt(userInput));
+  const parsed = DeconstructResultSchema.safeParse(raw);
+  if (parsed.success) return parsed.data;
+
+  // 降级：模型输出结构不符时，退化为单 query，保证管线不中断
+  const fallback: DeconstructResult = {
+    profile: {
+      symptom: userInput.slice(0, 120),
+      rawError: null,
+      environment: {
+        versions: [],
+        platform: null,
+        runtime: null,
+        buildTool: null,
+        hardware: null,
+      },
+      tried: [],
+      domain: 'other',
+      missingCritical: [],
+    },
+    queries: [userInput.slice(0, 40)],
+  };
+  return fallback;
+}
+
+// ============================================================
+// 阶段三：适用性判定（本地计算，不耗 LLM 配额）
+// ============================================================
+export function judgeApplicability(
+  premise: SolutionCard['premise'],
+  profile: UserProfile,
+): { applicability: SolutionCard['applicability']; conflictReason?: string } {
+  const env = profile.environment;
+
+  // 平台冲突：解法限定了平台，而用户平台不在其中
+  if (env.platform && premise.platform.length) {
+    const up = env.platform.toLowerCase();
+    const matched = premise.platform.some((p) => {
+      const pl = p.toLowerCase();
+      return pl.includes(up) || up.includes(pl);
+    });
+    if (!matched) {
+      return {
+        applicability: 'conflicts',
+        conflictReason: `你的环境是 ${env.platform}，此方案适用于 ${premise.platform.join(' / ')}`,
+      };
+    }
+  }
+
+  // 构建工具冲突
+  if (env.buildTool && premise.buildTool) {
+    if (env.buildTool.toLowerCase() !== premise.buildTool.toLowerCase()) {
+      return {
+        applicability: 'conflicts',
+        conflictReason: `你使用 ${env.buildTool}，此方案基于 ${premise.buildTool}`,
+      };
+    }
+  }
+
+  // 前提未声明 → unknown，不是 fits
+  // 这一条很重要：原文没说清楚就不能假装适用
+  if (!premise.stated) {
+    const hasAny =
+      premise.versions.length || premise.platform.length || premise.buildTool || premise.prerequisites.length;
+    if (!hasAny) return { applicability: 'unknown' };
+  }
+
+  /**
+   * ★ 维度级未知判定
+   *
+   * 解法限定了某个维度，但用户在该维度上信息缺失 → unknown，不能判 fits。
+   *
+   * 实测踩坑一：此前只做「用户环境信息总量为 0 才 unknown」的全局判断，
+   * 导致「用户说了 runtime=Docker 但没说平台」时，
+   * 一个 Linux 专属方案被误判为 fits。
+   *
+   * 实测踩坑二（2026-11-16）：加上维度判定后又矫枉过正 ——
+   * case-001 示例中 4 张卡全判 unknown，因为解法都标了 buildTool=Maven
+   * 而用户没明说。但报错栈里有 `dev.langchain4j.spring.boot.starter`，
+   * Maven 实际上是可从证据推定的。
+   *
+   * 结论：维度缺失时，先尝试从报错原文与症状中**推定**，
+   * 推定成功则正常判定并在卡片上标注依据；推定不了才判 unknown。
+   */
+  const inferredBuildTool = env.buildTool ?? inferBuildToolFromContext(profile);
+
+  if (premise.platform.length && !env.platform) {
+    return {
+      applicability: 'unknown',
+      conflictReason: `此方案限定 ${premise.platform.join(' / ')}，但你未说明所用平台`,
+    };
+  }
+  if (premise.buildTool && !inferredBuildTool) {
+    return {
+      applicability: 'unknown',
+      conflictReason: `此方案基于 ${premise.buildTool}，但你未说明构建工具`,
+    };
+  }
+  if (premise.buildTool && inferredBuildTool) {
+    if (premise.buildTool.toLowerCase() !== inferredBuildTool.toLowerCase()) {
+      return {
+        applicability: 'conflicts',
+        conflictReason: `你的项目看起来使用 ${inferredBuildTool}，此方案基于 ${premise.buildTool}`,
+      };
+    }
+  }
+
+  // 用户环境信息太少，无法判定
+  const known = [env.platform, env.runtime, inferredBuildTool, env.hardware].filter(Boolean).length;
+  if (known === 0 && !env.versions.length) return { applicability: 'unknown' };
+
+  return { applicability: 'fits' };
+}
+
+/**
+ * 从报错原文与症状中推定构建工具。
+ *
+ * ★ 这不违反「推断不能冒充声明」原则：
+ *   推定依据来自用户自己贴的报错栈，是强证据而非凭空猜测。
+ *   例如栈里出现 `spring.boot.starter` 或 `pom.xml` 基本可确定是 Maven。
+ *
+ *   注意它只用于 applicability 判定，不会写回 profile.environment，
+ *   也不会让解法卡的 premise.stated 变成 true。
+ */
+function inferBuildToolFromContext(profile: UserProfile): string | null {
+  const hay = `${profile.symptom} ${profile.rawError ?? ''}`.toLowerCase();
+  if (!hay.trim()) return null;
+  // Gradle 特征优先判断，避免被 Java 生态通用词误导
+  if (/gradle|build\.gradle|\.kts\b/.test(hay)) return 'Gradle';
+  if (/maven|pom\.xml|mvn\b|spring\.boot\.starter|spring-boot-starter/.test(hay)) return 'Maven';
+  if (/package\.json|npm\b|pnpm|yarn\b/.test(hay)) return 'npm';
+  if (/pip\b|requirements\.txt|pyproject\.toml|poetry/.test(hay)) return 'pip';
+  return null;
+}
+
+// ============================================================
+// 阶段四：失效预警（基于 EditTime，本地计算）
+// ============================================================
+export function assessStaleness(editTime: number, domain: string): SolutionCard['staleness'] {
+  if (!editTime) return undefined;
+  const ageDays = (Date.now() / 1000 - editTime) / 86400;
+
+  // 前沿领域（llm / agent-arch）时效更敏感，阈值收紧
+  const frontier = domain === 'llm' || domain === 'agent-arch';
+  const midDays = frontier ? 90 : 180;
+  const highDays = frontier ? 365 : 540;
+
+  let riskLevel: 'low' | 'mid' | 'high' = 'low';
+  if (ageDays > highDays) riskLevel = 'high';
+  else if (ageDays > midDays) riskLevel = 'mid';
+
+  const months = Math.round(ageDays / 30);
+  const warning =
+    riskLevel === 'high'
+      ? `该内容约 ${months} 个月前发布，${frontier ? '此领域版本迭代极快，' : ''}方案可能已失效，请核对当前版本`
+      : riskLevel === 'mid'
+        ? `该内容约 ${months} 个月前发布，建议核对版本是否仍适用`
+        : undefined;
+
+  return { sourceTime: editTime, riskLevel, ...(warning ? { warning } : {}) };
+}
+
+// ============================================================
+// 主流程
+// ============================================================
+export async function diagnose(
+  userInput: string,
+  opts: DiagnoseOptions = {},
+): Promise<DiagnoseResult> {
+  const { topK = 18, onProgress = () => {}, inferred } = opts;
+
+  // ---- 阶段一：解构 ----
+  onProgress({ type: 'deconstruct:start' });
+  const { profile: rawProfile, queries } = await deconstruct(userInput);
+
+  /**
+   * 应用 OAuth 画像补全（§5.4）。
+   *
+   * ★ 只填用户没说的字段。用户明确声明的信息优先级永远更高——
+   *   推断不能冒充声明，这与 premise.stated 是同一套原则。
+   */
+  const profile: UserProfile = inferred
+    ? {
+        ...rawProfile,
+        environment: {
+          ...rawProfile.environment,
+          platform: rawProfile.environment.platform ?? inferred.platform ?? null,
+        },
+        domain:
+          rawProfile.domain === 'other' && inferred.domain ? inferred.domain : rawProfile.domain,
+        // 被画像补全的字段从 missingCritical 中移除，避免重复追问
+        missingCritical: rawProfile.missingCritical.filter((m) => {
+          if (inferred.platform && /平台|操作系统|系统/.test(m)) return false;
+          return true;
+        }),
+      }
+    : rawProfile;
+
+  onProgress({ type: 'deconstruct:done', profile, queries });
+
+  // ---- 阶段二：多角度并行检索 ----
+  onProgress({ type: 'search:start', queryCount: queries.length });
+  const candidates = await multiAngleSearch(queries);
+  const withComment = candidates.filter((c) => c.CommentInfoList?.length).length;
+  onProgress({
+    type: 'search:done',
+    candidateCount: candidates.length,
+    withCommentCount: withComment,
+  });
+
+  if (!candidates.length) {
+    return { profile, queries, candidateCount: 0, cards: [] };
+  }
+
+  // ---- 阶段三前：重排截断 ----
+  const ranked = rankCandidates(candidates, profile);
+  const top = ranked.slice(0, topK).map((r) => r.item as ZhihuItem);
+  onProgress({ type: 'rank:done', topCount: top.length });
+
+  // ---- 阶段三：抽取 + 合成 ----
+  onProgress({ type: 'extract:start' });
+  const evidenceInput = toEvidenceInput(top);
+  const rawExtract = await zhidaJson<unknown>(buildExtractPrompt(profile, evidenceInput));
+  const parsed = ExtractionResultSchema.safeParse(rawExtract);
+  if (!parsed.success) {
+    onProgress({ type: 'error', message: '解法抽取结构校验失败' });
+    return { profile, queries, candidateCount: candidates.length, cards: [] };
+  }
+  onProgress({ type: 'extract:done', solutionCount: parsed.data.solutions.length });
+
+  // ---- 组装解法卡 ----
+  const cards: SolutionCard[] = [];
+  for (const sol of parsed.data.solutions) {
+    const evidences: Evidence[] = sol.evidenceIndexes
+      .filter((i) => i >= 0 && i < top.length)
+      .map((i) => {
+        const it = top[i];
+        const lvl = Math.min(4, Math.max(1, parseInt(it.AuthorityLevel, 10) || 2)) as 1 | 2 | 3 | 4;
+        return {
+          url: it.Url,
+          title: it.Title,
+          authorityLevel: lvl,
+          voteUpCount: it.VoteUpCount,
+          fromComment: sol.fromComment,
+          quote: sol.fromComment
+            ? (it.CommentInfoList?.[0]?.Content ?? it.ContentText).slice(0, 220)
+            : it.ContentText.slice(0, 220),
+          editTime: it.EditTime,
+        };
+      });
+
+    const premise = { ...sol.premise, scale: null };
+    const { applicability, conflictReason } = judgeApplicability(premise, profile);
+    const newestEditTime = evidences.length
+      ? Math.max(...evidences.map((e) => e.editTime ?? 0))
+      : 0;
+
+    const card = SolutionCardSchema.parse({
+      id: randomUUID(),
+      title: sol.title,
+      steps: sol.steps,
+      premise,
+      applicability,
+      ...(conflictReason ? { conflictReason } : {}),
+      staleness: assessStaleness(newestEditTime, profile.domain),
+      evidence: evidences,
+      confidence: sol.confidence,
+    });
+    cards.push(card);
+    onProgress({ type: 'card', card });
+  }
+
+  // 排序：fits 在前，unknown 次之，conflicts 最后（但保留展示）
+  const order = { fits: 0, unknown: 1, conflicts: 2 } as const;
+  cards.sort((a, b) => order[a.applicability] - order[b.applicability] || b.confidence - a.confidence);
+
+  return { profile, queries, candidateCount: candidates.length, cards };
+}
