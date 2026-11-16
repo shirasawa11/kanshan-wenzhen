@@ -228,6 +228,14 @@
 - **动作**：与 O13 合并处理 —— 建立一套 4 个语义色 + 2 档间距，全站替换
 - **耗额度**：0
 
+### O23 ⬜ 缺 `.gitattributes`，换行符不统一
+
+- **证据**：`git commit` 时出现 4 条 `warning: LF will be replaced by CRLF the next time Git touches it`
+- **影响**：本机 `core.autocrlf` 生效，工作区是 CRLF、仓库是 LF。多人/多机协作或跨平台部署时容易产生"整文件 diff"噪音
+- **动作**：新增 `.gitattributes`：`* text=auto eol=lf`（配合 `*.png *.jpeg binary`），然后 `git add --renormalize .`
+- **风险**：低，但会产生一次全量归一化提交，建议在下次功能提交之前单独做
+- **耗额度**：0
+
 ---
 
 ## 执行顺序建议

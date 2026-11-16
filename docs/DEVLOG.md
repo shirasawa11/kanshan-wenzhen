@@ -175,6 +175,7 @@
 - 删除的这些文件原本全部处于 `.gitignore` 状态，因此**本次删除在 Git 历史中没有记录**——这是必然结果（未跟踪文件的删除无迹可寻）。恢复途径是 `src/` 中的同名文件，哈希已验证一致。
 - 剩余的 P2/P3 优化项（O9–O19、O21、O22）仍在 `OPTIMIZATION.md` 中待办。
 - `docs/assets/` 里三张截图是 **UI 打磨前**的快照，P2 视觉改版后需要重新截图。
+- 新增 **O23 缺 `.gitattributes`**：提交时出现 `LF will be replaced by CRLF` 警告，换行符未统一。已记入 `OPTIMIZATION.md`，建议下次提交前单独做一次归一化。
 
 ### 下一步
 
