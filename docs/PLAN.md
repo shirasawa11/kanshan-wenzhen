@@ -802,12 +802,15 @@ score = w_1 \cdot sig + w_2 \cdot align + w_3 \cdot fresh + w_4 \cdot match_{sym
 它只覆盖 Java/JS 后端排障这一类问题，对「模型为什么不用工具」「RAG 召回不准」
 毫无意义。已删除。
 
-**正解：问题动态、选项固定。**
+**正解：问题由模型生成并标注维度，选项按维度查表。**
 
 - 问题来自 `deconstruct` 的 `missingCritical`——它本来就是模型针对**这一道题**
   生成的「缺失且会影响判断的关键条件」。不需要额外一次 LLM 调用
-- 选项由本地规则表推导（`src/lib/clarify.ts`）：是非题→是/否；系统→OS 三选；
-  显卡→三品牌；版本、容器内表现等推导不出的走自由输入
+- **每条带 `dimension` 字段**（platform / runtime / buildTool / hardware / versions / other），
+  选项由维度查表得到（`src/lib/clarify.ts` 的 `DIMENSION_OPTIONS`），不再用正则从问题文本猜字段
+- **一条只问一件事**：prompt 明确要求并给了反例。实测「构建工具及依赖声明方式
+  （Maven/Gradle、是否用 BOM…）」被拆成 `[buildTool] 构建工具是哪个` +
+  `[other] 依赖版本是怎么声明的` 两条
 - 每条都能答「不确定」：蒙一个假答案会把 `applicability` 从诚实的 `unknown` 变成错误的 `fits`
 
 流程改为两段：

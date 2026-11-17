@@ -242,9 +242,11 @@ export default function Home() {
         { input, inferred, answers: payload },
         (e) => {
           switch (e.type) {
-            // 回答生效后的画像：missingCritical 已把答过的条目剔除
+            // 回答生效后的画像：已答过的条目已被剔除
             case 'profile:updated':
-              if (e.profile?.missingCritical) setMissing(e.profile.missingCritical);
+              if (e.profile?.missingCritical) {
+                setMissing(e.profile.missingCritical.map((m: any) => m.question));
+              }
               break;
             case 'extract:start':
               setLogs((l) => [...l, '正在评估适用性与前提条件…']);

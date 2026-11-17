@@ -19,6 +19,45 @@ export const DomainSchema = z.enum([
 ]);
 export type Domain = z.infer<typeof DomainSchema>;
 
+/**
+ * 澄清条目的维度。
+ *
+ * ★ 为什么让模型标维度，而不是本地用正则从问题文本里猜：
+ *   实测猜错过——「构建工具及依赖声明方式（Maven/Gradle、是否用 BOM…）」
+ *   被「是否」规则抢走，给了「是/否」，用户选「是」后系统把「是」
+ *   当成构建工具名，判出「你使用 是，此方案基于 Maven」。
+ *   维度是"这句问题在问什么"，只有生成这句话的模型知道。
+ */
+export const ClarifyDimensionSchema = z.enum([
+  'platform', // 操作系统 / 发行版
+  'runtime', // 本地 / Docker / 云
+  'buildTool', // Maven / Gradle / npm / pip
+  'hardware', // 显卡 / 显存
+  'versions', // 版本号
+  'other', // 对不上五维度的（如"容器内具体表现"）
+]);
+export type ClarifyDimension = z.infer<typeof ClarifyDimensionSchema>;
+
+export const MissingConditionSchema = z.object({
+  dimension: ClarifyDimensionSchema.default('other'),
+  question: z.string().min(1),
+});
+export type MissingCondition = z.infer<typeof MissingConditionSchema>;
+
+/**
+ * 容错：模型偶尔会把条目写成纯字符串（旧格式）。
+ *
+ * 直接让 safeParse 失败会连累整次解构降级成"单 query + 空画像"，
+ * 代价远大于把一条降级成 other。所以这里做字符串 → other 的转换。
+ */
+const MissingConditionInput = z.union([
+  MissingConditionSchema,
+  z
+    .string()
+    .min(1)
+    .transform((question) => ({ dimension: 'other' as const, question })),
+]);
+
 export const UserProfileSchema = z.object({
   /** 症状的规范化描述 */
   symptom: z.string(),
@@ -51,8 +90,14 @@ export const UserProfileSchema = z.object({
    *
    * 非空时，管线阶段一应主动追问一句，形成「问诊感」。
    * case-004 / 009 / 010 专门测试这个能力。
+   *
+   * ★ 2026-11-17 起改为结构化条目（{ dimension, question }）：
+   *   旧版是纯字符串，字段归属只能靠正则从问题文本里猜，
+   *   猜错过一次——「构建工具及依赖声明方式（…是否用 BOM…）」被当成是非题，
+   *   用户选「是」，系统把「是」当成构建工具名，判出
+   *   「你使用 是，此方案基于 Maven」。现在由模型直接标注 dimension。
    */
-  missingCritical: z.array(z.string()).default([]),
+  missingCritical: z.array(MissingConditionInput).max(6).default([]),
 });
 export type UserProfile = z.infer<typeof UserProfileSchema>;
 

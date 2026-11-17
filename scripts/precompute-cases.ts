@@ -233,6 +233,20 @@ async function main() {
   }
 
   await mkdir(PRECOMPUTED_DIR, { recursive: true });
+
+  /**
+   * 记账以**磁盘上真实存在的条目**为准，而不是"本次录制到了多少"。
+   *
+   * ★ 为什么（2026-11-17 实测）：增量重跑时，大部分条目会命中已有的 L2/L3，
+   *   本次只录到几个新键，manifest 于是写成 `totalCacheKeys: 3`，
+   *   而目录里实际有 17 个条目。数字对不上会让人误以为缓存不全，
+   *   进而重跑一次预计算——既浪费时间又白白消耗直答额度。
+   */
+  const onDisk = (await readdir(PRECOMPUTED_DIR)).filter(
+    (f) => f.endsWith('.json') && f !== 'manifest.json',
+  );
+  const diskKeys = onDisk.map((f) => f.replace(/\.json$/, '').replace(/_([^_]+)$/, ':$1'));
+
   await writeFile(
     MANIFEST,
     JSON.stringify(
@@ -240,8 +254,11 @@ async function main() {
         generatedAt: new Date().toISOString(),
         note: '由 npm run precompute 生成。Demo 现场依赖本目录实现零网络调用，请勿手动删除。',
         caseCount: entries.length,
-        totalCacheKeys: entries.reduce((s, e) => s + e.cacheKeys.length, 0),
-        entries,
+        totalCacheKeys: diskKeys.length,
+        entries:
+          cases.length === 1
+            ? entries.map((e) => ({ ...e, cacheKeys: diskKeys }))
+            : entries,
       },
       null,
       2,
@@ -252,7 +269,7 @@ async function main() {
   console.log(`\n${'='.repeat(70)}`);
   console.log(
     `预计算完成: ${entries.length}/${cases.length} 个 case | ` +
-      `共 ${entries.reduce((s, e) => s + e.cacheKeys.length, 0)} 个缓存条目`,
+      `目录内共 ${diskKeys.length} 个缓存条目`,
   );
 
   if (entries.length) {

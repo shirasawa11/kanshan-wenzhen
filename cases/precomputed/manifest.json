@@ -1,20 +1,41 @@
 {
-  "generatedAt": "2026-11-16T10:36:58.460Z",
+  "generatedAt": "2026-11-17T07:50:01.791Z",
   "note": "由 npm run precompute 生成。Demo 现场依赖本目录实现零网络调用，请勿手动删除。",
   "caseCount": 1,
-  "totalCacheKeys": 0,
+  "totalCacheKeys": 20,
   "entries": [
     {
       "caseId": "case-001",
       "title": "LangChain4j 多模块版本不一致导致 NoSuchMethodError",
       "isDemoPrimary": true,
       "userInput": "Spring Boot 项目接入 LangChain4j，之前跑得好好的，就升了一个 patch 版本，代码一行没改，重启直接报错：\n\nCaused by: java.lang.NoSuchMethodError:\n    dev.langchain4j.model.openai.OpenAiChatModel.<init>(Ldev/langchain4j/model/openai/OpenAiChatModel$Builder;)V\n    at dev.langchain4j.spring.boot.starter...ChatModelAutoConfig (OpenAiChatModelAutoConfig.java:42)\n\n完全不知道哪里出了问题，谁动了我的代码？",
-      "cardCount": 4,
+      "cardCount": 3,
       "candidateCount": 120,
       "baselineOk": true,
-      "cacheKeys": [],
-      "elapsedMs": 17,
-      "computedAt": "2026-11-16T10:36:58.459Z"
+      "cacheKeys": [
+        "global_search:25b030e71612f08e85a2969d",
+        "global_search:2c981bf2c2980c419d64aed9",
+        "global_search:5de801ce0039fdc1a71c0878",
+        "global_search:7993088612ce7d66568307cb",
+        "global_search:a9ca3fb2455622cb4eb3091a",
+        "global_search:abbd6fc735b3752606aeb845",
+        "global_search:c36c7c6b177b6f0f7eac302b",
+        "global_search:e8e6e0a6905dc1008f6db70f",
+        "zhida:3cd8abafc6f43ba23ee1192d",
+        "zhida:9effc84a4f206602d8fa6f0c",
+        "zhida:b8ea0200288371e53b1a2a41",
+        "zhida:f014d0e733b637fa0ea19727",
+        "zhihu_search:25b030e71612f08e85a2969d",
+        "zhihu_search:2c981bf2c2980c419d64aed9",
+        "zhihu_search:5de801ce0039fdc1a71c0878",
+        "zhihu_search:7993088612ce7d66568307cb",
+        "zhihu_search:a9ca3fb2455622cb4eb3091a",
+        "zhihu_search:abbd6fc735b3752606aeb845",
+        "zhihu_search:c36c7c6b177b6f0f7eac302b",
+        "zhihu_search:e8e6e0a6905dc1008f6db70f"
+      ],
+      "elapsedMs": 24,
+      "computedAt": "2026-11-17T07:50:01.790Z"
     }
   ]
 }

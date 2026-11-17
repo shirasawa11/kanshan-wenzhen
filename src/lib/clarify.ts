@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import type { ClarifyDimension, MissingCondition } from './schema/user-profile';
 
 /**
  * 澄清问题（技术背景的动态版）
@@ -8,17 +9,19 @@ import { z } from 'zod';
  *   问「为什么模型不触发工具调用」时，Maven/Gradle 毫无意义。
  *
  * ★ 为什么不需要额外的 LLM 调用：
- *   deconstruct 本来就会返回 missingCritical ——「缺失且会影响判断的关键条件」，
- *   它是模型针对**这一道题**生成的。我们只是把它从「结果页的提示文字」
- *   变成「读题后的可回答问题」。零新增额度。
+ *   deconstruct 本来就会返回缺失条件，它是模型针对**这一道题**生成的。
+ *   我们只是把它从「结果页的提示文字」变成「读题后的可回答问题」。零新增额度。
  *
- * ★ 为什么选项仍由本地规则给：
- *   选项是有限的、可枚举的（系统就那么几个、显卡品牌就那么几个），
- *   再调一次模型去生成选项既贵又不稳定。问题动态、选项固定，是这里的最优切分。
+ * ★ 为什么选项仍由本地给：
+ *   选项是有限、可枚举的（系统就那么几个、显卡品牌就那么几个）。
+ *   维度由模型标注（它能读懂自己在问什么），选项由维度查表得到。
+ *   让模型连选项一起生成，只会多一次调用、多一分不稳定。
  */
 
 export const ClarifyItemSchema = z.object({
-  /** 要问用户的问题，直接来自 missingCritical */
+  /** 这条问题在问哪个环境维度，决定给什么选项 */
+  dimension: z.enum(['platform', 'runtime', 'buildTool', 'hardware', 'versions', 'other']),
+  /** 要问用户的问题，来自模型的缺失条件 */
   question: z.string(),
   /** 可点选的选项；null 表示只能自由输入 */
   options: z.array(z.string()).nullable().default(null),
@@ -32,47 +35,45 @@ export const ClarifyAnswerSchema = z.object({
 export type ClarifyAnswer = z.infer<typeof ClarifyAnswerSchema>;
 
 /**
- * 选项规则表。
+ * 维度 → 选项表。
  *
- * ★ 顺序有意义，而且是踩过坑的（2026-11-17）：
- *   曾把「是否」放在第一位，结果演示案例里的
- *   「构建工具及依赖声明方式（Maven/Gradle、是否用 BOM 或统一版本变量）」
- *   被是非题规则命中，只给了「是 / 否 / 不确定」。
- *   用户按字面理解选了「是」（本意是"我用 Maven"），
- *   而系统把「是」当成了构建工具的名字写进环境，
- *   于是判出「你使用 是，此方案基于 Maven」这种自相矛盾的冲突。
- *
- *   结论：具体维度词（构建工具/系统/运行时/显卡）必须优先，
- *   泛化的「是否」只能兜底。
+ * ★ 这张表取代了上一版的「按问题关键词猜维度」正则表。
+ *   猜法的致命伤是中文分隔符语义过载：「及」既连接同义成分（操作系统及发行版），
+ *   也连接两个独立问题（构建工具及依赖声明方式），正则分不清。
+ *   现在维度由模型给，这里只做"维度 → 选项"的确定性映射。
  */
-const RULES: Array<{ test: RegExp; options: string[] }> = [
-  { test: /构建工具|包管理|依赖声明|依赖管理/, options: ['Maven', 'Gradle', 'npm', 'pip'] },
-  { test: /操作系统|发行版|系统版本|平台/, options: ['Windows', 'macOS', 'Linux'] },
-  { test: /运行时|部署方式|部署形态|跑在哪里/, options: ['本地', 'Docker', '云服务器'] },
-  { test: /显卡|GPU|显存|硬件/, options: ['NVIDIA', 'AMD', 'Intel'] },
-  { test: /模型/, options: ['GPT-4o', 'Claude', 'DeepSeek', 'Qwen'] },
-  // 只有前面都不匹配时才退到是非题
-  { test: /是否|有没有|是不是/, options: ['是', '否'] },
-];
+const DIMENSION_OPTIONS: Record<ClarifyDimension, string[] | null> = {
+  platform: ['Windows', 'macOS', 'Linux'],
+  runtime: ['本地', 'Docker', '云服务器'],
+  buildTool: ['Maven', 'Gradle', 'npm', 'pip'],
+  hardware: ['NVIDIA', 'AMD', 'Intel'],
+  versions: null,
+  other: null,
+};
 
 /**
- * 为一个问题推导可点选项；推导不出就返回 null（前端渲染成自由输入）。
+ * 是非题的兜底。
  *
- * 所有选项都补一个「不确定」——
- * 蒙一个假答案比留空更糟：它会让 applicability 从诚实的 unknown 变成错误的 fits。
+ * 只在维度为 other 时生效——此时模型认为它不属于五个环境维度，
+ * 但「是否已安装 X」这类问题仍然适合给是/否。
+ * 这与上一版的 bug 不冲突：那次是「是否」规则抢在了具体维度前面。
  */
-export function deriveClarifyOptions(question: string): string[] | null {
-  for (const rule of RULES) {
-    if (rule.test.test(question)) return [...rule.options, '不确定'];
-  }
+const BINARY_QUESTION = /^(是否|有没有|是不是)|(是否|有没有)\s/;
+
+function optionsFor(dimension: ClarifyDimension, question: string): string[] | null {
+  const fixed = DIMENSION_OPTIONS[dimension];
+  if (fixed) return [...fixed, '不确定'];
+  if (dimension === 'other' && BINARY_QUESTION.test(question)) return ['是', '否', '不确定'];
   return null;
 }
 
-/** missingCritical → 可回答的条目。最多 5 条，再多就变成审问而不是问诊了 */
-export function toClarifyItems(missingCritical: string[]): ClarifyItem[] {
-  return missingCritical
-    .slice(0, 5)
-    .map((question) => ({ question, options: deriveClarifyOptions(question) }));
+/** 缺失条件 → 可回答的条目。最多 5 条，再多就变成审问而不是问诊了 */
+export function toClarifyItems(conditions: MissingCondition[]): ClarifyItem[] {
+  return conditions.slice(0, 5).map((c) => ({
+    dimension: c.dimension,
+    question: c.question,
+    options: optionsFor(c.dimension, c.question),
+  }));
 }
 
 /** 用户表示"不知道"的几种说法。它们不算有效声明，但要算"已经问过了" */

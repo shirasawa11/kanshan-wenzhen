@@ -71,31 +71,52 @@
 
 ## 5. 选项规则（`src/lib/clarify.ts`）
 
-顺序有意义，而且踩过坑：具体维度词必须优先，泛化的「是否」只能兜底。
+**维度由模型标注，选项按维度查表。** 不再从问题文本里正则猜字段。
 
-| 优先级 | 匹配 | 选项 |
-| --: | :-- | :-- |
-| 1 | `构建工具 / 包管理 / 依赖声明 / 依赖管理` | Maven / Gradle / npm / pip |
-| 2 | `操作系统 / 发行版 / 系统版本 / 平台` | Windows / macOS / Linux |
-| 3 | `运行时 / 部署方式 / 部署形态 / 跑在哪里` | 本地 / Docker / 云服务器 |
-| 4 | `显卡 / GPU / 显存 / 硬件` | NVIDIA / AMD / Intel |
-| 5 | `模型` | GPT-4o / Claude / DeepSeek / Qwen |
-| 6 | `是否 / 有没有 / 是不是` | 是 / 否 |
-| — | 都不匹配 | 自由输入（如「驱动版本」「容器内具体表现」） |
-
-> **⚠️ 曾经的 bug（2026-11-17）**：初版把「是否」放在第 1 位。演示案例里的
-> 「构建工具及依赖声明方式（Maven/Gradle、**是否**用 BOM 或统一版本变量）」
-> 因此只给了「是 / 否 / 不确定」。用户按字面理解选「是」（本意是"我用 Maven"），
-> 系统把「是」当成构建工具名写进环境，判出
-> **「你使用 是，此方案基于 Maven」**。修复：规则重排 + 写入前做值域校验（见 §7.1）。
+| dimension | 选项 |
+| :-- | :-- |
+| `platform` | Windows / macOS / Linux |
+| `runtime` | 本地 / Docker / 云服务器 |
+| `buildTool` | Maven / Gradle / npm / pip |
+| `hardware` | NVIDIA / AMD / Intel |
+| `versions` | 自由输入 |
+| `other` | 自由输入；若问题以「是否/有没有」开头，给 是 / 否 / 不确定 |
 
 所有选项组末尾统一补「不确定」。最多问 5 条，再多就从"问诊"变成"审问"了。
+
+> **⚠️ 两版之间踩过的坑**（2026-11-17）：
+> 1. 初版把「是否」规则排在最前，导致「构建工具及依赖声明方式（…**是否**用 BOM…）」
+>    只给了「是/否」，用户选「是」后系统把「是」当成构建工具名，判出
+>    **「你使用 是，此方案基于 Maven」**。→ 规则重排 + 值域校验（§7.1）。
+> 2. 重排只是止血：只要还在"从问题文本猜维度"，中文分隔符的语义过载
+>    （「及」既连接同义成分，也连接两个独立问题）就必然继续出错。
+>    → 改为让模型直接输出 `dimension`，并在 prompt 里要求**一条只问一件事**。
+
+### 5.1 「一条只问一件事」的 prompt 约定
+
+反例（错）：
+```
+{"dimension":"other","question":"构建工具及依赖声明方式（Maven/Gradle、是否用 BOM 或统一版本变量）"}
+```
+正例（对）：
+```
+{"dimension":"buildTool","question":"构建工具是哪个"}
+{"dimension":"other","question":"依赖是否用 BOM 或统一版本变量管理"}
+```
+
+实测效果（演示案例，2026-11-17）：原来的复合条目被拆成
+`[buildTool] 构建工具是哪个` + `[other] 依赖版本是怎么声明的` 两条独立问题。
 
 ## 6. 数据契约
 
 ```ts
+// src/lib/schema/user-profile.ts —— 模型直接给出缺失条件及其维度
+MissingCondition = { dimension: 'platform'|'runtime'|'buildTool'|'hardware'|'versions'|'other',
+                     question: string }
+// UserProfile.missingCritical: MissingCondition[]   （兼容旧格式：纯字符串会被转成 dimension='other'）
+
 // src/lib/clarify.ts
-ClarifyItem  = { question: string; options: string[] | null }
+ClarifyItem  = { dimension; question: string; options: string[] | null }
 ClarifyAnswer = { question: string; answer: string }
 
 // POST /api/clarify  → SSE，最后发 { type: 'clarify:done', items, candidateCount, queryCount }
@@ -106,12 +127,12 @@ ClarifyAnswer = { question: string; answer: string }
 
 ## 7. 回答如何生效
 
-两层：
+1. **按 `dimension` 直接落到对应字段**（`applyAnswers`）：`platform` / `runtime` / `buildTool` / `hardware` 直接赋值，`versions` 追加进数组。
+   维度的来源是模型标注（`missingCritical[].dimension`），**不再用正则从问题文本里猜**。
+   只有找不到维度时（旧缓存、字符串条目）才退回关键词匹配。
+2. **`other` 维度**（例如「容器内日志没有 CUDA 输出」「依赖版本怎么声明」）不写环境，但原样拼进抽取 prompt 的「用户补充的条件」段落——模型比正则更懂它是什么意思。
 
-1. **能对上维度的**写进 `environment`（`applyAnswers`）：问题命中「操作系统/平台」→ `platform`；「运行时/部署」→ `runtime`；「构建工具/依赖声明」→ `buildTool`；「显卡/GPU」→ `hardware`；「版本」→ 追加进 `versions`。
-2. **对不上维度的**（例如「容器内日志没有 CUDA 输出」）不丢，原样拼进抽取 prompt 的「用户补充的条件」段落——模型比正则更懂它是什么意思。
-
-「不确定」的处理：算「已经问过」（从 `missingCritical` 移除，不再追问），但**绝不写进 `environment`**。
+「不确定」的处理：算「已经问过」（从 `missingCritical` 中移除，不再追问），但**绝不写进 `environment`**。
 
 优先级：`澄清回答（声明） > 描述文本（声明） > OAuth 画像（推断）`。
 

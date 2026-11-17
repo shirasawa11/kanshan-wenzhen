@@ -744,3 +744,70 @@
 1. 用户重新走一遍示例，确认「构建工具」这次给的是 Maven/Gradle 而不是是/否
 2. 重拍演示截图
 3. 部署 AiWorks
+
+---
+
+## 2026-11-17 · 会话 10：缺失条件结构化，彻底去掉「猜维度」
+
+**目标**：用户选择方案 B —— 不再靠正则从问题文本猜维度，改由模型标注 `dimension`，并要求一条只问一件事。
+
+**结论**：已完成并重建演示缓存。演示案例里原本那条复合问题被成功拆成
+`[buildTool] 构建工具是哪个` 与 `[other] 依赖版本是怎么声明的` 两条独立问题；
+离线校验 **网络调用 0 次 / 16 ms**。
+
+### 改动
+
+| 文件 | 动作 |
+| :-- | :-- |
+| `src/lib/schema/user-profile.ts` | `missingCritical` 由 `string[]` → `MissingCondition[]`（`{dimension, question}`）；新增 `ClarifyDimensionSchema`；字符串旧格式自动转 `other` |
+| `src/lib/prompts/deconstruct.ts` | 输出规格改对象数组；新增「一条只问一件事」规则与正反例（禁止举例/列选项/括号补充） |
+| `src/lib/clarify.ts` | 删除关键词规则表，改 `DIMENSION_OPTIONS` 维度查表；`other` + 是否句给是/否/不确定 |
+| `src/lib/pipeline.ts` | `applyAnswers` 维度优先取模型标注值；`applyInferredProfile` 按 `dimension` 过滤 |
+| `src/app/page.tsx` | 缺失条件渲染改为取 `.question` |
+| `scripts/precompute-cases.ts` | manifest 记账改为按磁盘实际文件数（旧逻辑把 17 个记成 3 个） |
+| `docs/` | PLAN §5.4.1、spec §4/§5/§5.1/§7、O28 |
+
+### 验证
+
+| # | 检查项 | 方法 | 结果 |
+| --: | :-- | :-- | :-- |
+| 1 | 结构化输出 | 真实调用 `deconstruct` | ✅ 4 条，维度分别为 buildTool / versions / other / versions |
+| 2 | 复合问题是否拆开 | 看输出 | ✅ 「构建工具及依赖声明方式（…是否用 BOM…）」→ 拆成 buildTool + other 两条 |
+| 3 | 维度映射 | 单位断言 6 条 | ✅ 6/6（含 `是`→不写入、`Ubuntu 22.04`→fits、`不确定`→unknown） |
+| 4 | 端到端（缓存） | `/api/clarify` + `/api/diagnose` | ✅ 775 ms / 4 条；250 ms / 3 卡全 `fits` |
+| 5 | 离线校验 | `precompute-cases.ts --verify` | ✅ **网络调用 0 次，16 ms** |
+| 6 | 类型检查 | `tsc --noEmit` | ✅ exit 0 |
+| 7 | 生产构建 | `next build` | ✅ exit 0 |
+
+### 耗额度
+
+| 接口 | 本次 | 说明 |
+| :-- | --: | :-- |
+| 直答 | **约 4 次** | 1 次验证新 prompt + 预计算重建（解构/抽取/基线）+ 1 次校验穿透 |
+| 检索 | **约 16 次** | 首次重建时 16 条查询中有 2 条限流失败，第二次重跑补齐 |
+
+> 教训：`multiAngleSearch` 用 `Promise.allSettled` **静默丢弃**失败的检索，
+> 首次重建时候选数从 120 掉到 111 却没报错，是离线校验的「3 次网络调用」才暴露出来。
+
+### 决策
+
+1. **选 B 而不是"只加 prompt 约束"**：约束能减少复合问题，但只要维度还靠正则猜，
+   下一次措辞变化就会再错一次。根因是"推理链太长"，不是"prompt 不够严"。
+2. **维度由模型给、选项由本地查表**：让模型连选项一起生成会多一次调用且不稳定；
+   维度是"这句话在问什么"，只有生成它的模型知道；选项是有限枚举，本地表最可靠。
+3. **旧格式（纯字符串）仍兼容**：模型偶尔回退成字符串数组，转成 `other` 继续跑，
+   比整个解构降级成"单 query + 空画像"划算。
+4. **重建缓存时先备份**：`cases/precomputed` 备份到 `.cache/precomputed-backup`，
+   因为 `--clean` 会整目录删除，而 Demo 依赖它零网络。
+
+### 遗留
+
+- `multiAngleSearch` 的静默失败要修（预计算时应把失败的 query 打出来并重试）。
+- 演示截图需重拍：澄清面板现在有 4 条问题，布局与之前不同。
+- `versions` / `hardware` 仍不参与冲突判定（O25 遗留）。
+
+### 下一步
+
+1. 用户在浏览器里跑一遍新流程，确认 4 条问题与选项
+2. 重拍演示截图
+3. 部署 AiWorks

@@ -25,7 +25,12 @@ export function buildDeconstructPrompt(userInput: string): string {
     },
     "tried": ["用户说已经试过的方案"],
     "domain": "software-ops | llm | agent-arch | other",
-    "missingCritical": ["缺失且会影响判断的关键条件"]
+    "missingCritical": [
+      {
+        "dimension": "platform | runtime | buildTool | hardware | versions | other",
+        "question": "一句话，只问一件事"
+      }
+    ]
   },
   "queries": ["检索词1", "检索词2", "..."]
 }
@@ -45,12 +50,34 @@ export function buildDeconstructPrompt(userInput: string): string {
 反例："升级后启动报错"（丢失了所有特征）
 正例："LangChain4j 升级 patch 版本后启动抛 NoSuchMethodError"
 
-【missingCritical 规则】
-列出那些"不知道就无法判断方案是否适用"的条件。例如：
-- 报 CUDA OOM 但没说是训练还是推理 → ["使用场景：训练还是推理"]
-- 说 GPU 加速失败但没说显卡品牌 → ["显卡品牌：NVIDIA / Intel / AMD"]
-- 说工具调用不触发但没说用的什么模型 → ["具体模型名称"]
-只列真正影响方案选择的，不要列无关紧要的细节。最多 4 条。
+【missingCritical 规则 —— 一条只问一件事】
+列出那些"不知道就无法判断方案是否适用"的条件。
+
+dimension 只能取这六个之一，选最贴近的：
+  platform   操作系统 / 发行版（Windows、macOS、Ubuntu…）
+  runtime    本地 / Docker / 云服务器 / 容器
+  buildTool  Maven / Gradle / npm / pip 等构建与包管理
+  hardware   显卡 / 显存 / 硬件型号
+  versions   版本号
+  other      以上都不是
+
+★ 这条最重要：**一条只问一件事**。
+  反例（错）："构建工具及依赖声明方式（Maven/Gradle、是否用 BOM 或统一版本变量）"
+    —— 两个问题塞进一条，还混了选项清单，用户只能二选一，另一个问题永远问不到
+  正例（对）：拆成两条独立条目
+    {"dimension": "buildTool", "question": "构建工具是哪个"}
+    {"dimension": "other", "question": "依赖是否用 BOM 或统一版本变量管理"}
+
+★ 不要举例、不要列举选项、不要在括号里补充说明。问题要短、要说人话。
+★ 只列真正影响方案选择的，最多 4 条。没有就输出空数组。
+
+示例：
+- 报 CUDA OOM 但没说是训练还是推理
+  → {"dimension": "other", "question": "是训练还是推理"}
+- 说 GPU 加速失败但没说显卡品牌
+  → {"dimension": "hardware", "question": "显卡是什么品牌"}
+- 说工具调用不触发但没说用的哪个模型
+  → {"dimension": "other", "question": "用的是哪个模型"}
 
 【queries 生成规则】
 生成 6-8 条**不同角度**的检索词。用户往往不知道该搜什么，这一步就是替他补足搜索能力。

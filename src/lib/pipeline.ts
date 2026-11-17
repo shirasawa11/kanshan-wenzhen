@@ -10,6 +10,7 @@ import {
   type Domain,
 } from './schema/user-profile';
 import { toClarifyItems, UNCERTAIN_WORDS, type ClarifyAnswer, type ClarifyItem } from './clarify';
+import type { ClarifyDimension } from './schema/user-profile';
 import {
   ExtractionResultSchema,
   SolutionCardSchema,
@@ -303,11 +304,10 @@ function applyInferredProfile(raw: UserProfile, inferred?: DiagnoseOptions['infe
       platform: raw.environment.platform ?? inferred.platform ?? null,
     },
     domain: raw.domain === 'other' && inferred.domain ? inferred.domain : raw.domain,
-    // 被画像补全的字段从 missingCritical 中移除，避免重复追问
-    missingCritical: raw.missingCritical.filter((m) => {
-      if (inferred.platform && /平台|操作系统|系统/.test(m)) return false;
-      return true;
-    }),
+    // 被画像补全的字段从缺失条件中移除，避免重复追问
+    missingCritical: raw.missingCritical.filter(
+      (m) => !(inferred.platform && m.dimension === 'platform'),
+    ),
   };
 }
 
@@ -378,21 +378,30 @@ export function applyAnswers(profile: UserProfile, answers: ClarifyAnswer[] = []
     // 「不确定」= 已经问过了，但不是有效声明。绝不拿它去填 environment
     if (UNCERTAIN_WORDS.test(a)) continue;
 
-    const hit = ANSWER_FIELD_PATTERNS.find(({ test }) => test.test(question));
-    if (!hit) continue;
+    /**
+     * 维度优先取模型标注的那个（`missingCritical[].dimension`）。
+     * 只有在找不到时才退回关键词匹配——那是给旧缓存与字符串条目留的兜底路径。
+     */
+    const dimension: ClarifyDimension | null =
+      profile.missingCritical.find((m) => m.question === question)?.dimension ??
+      ANSWER_FIELD_PATTERNS.find(({ test }) => test.test(question))?.field ??
+      null;
+
+    if (!dimension || dimension === 'other') continue;
     // 值不像这个维度 → 不写进环境（但这条问题仍算"问过了"，不再追问）
-    if (!ANSWER_VALUE_PATTERNS[hit.field].test(a)) continue;
-    if (hit.field === 'versions') {
+    if (!ANSWER_VALUE_PATTERNS[dimension].test(a)) continue;
+
+    if (dimension === 'versions') {
       if (!env.versions.includes(a)) env.versions = [...env.versions, a];
     } else {
-      env[hit.field] = a;
+      env[dimension] = a;
     }
   }
 
   return {
     ...profile,
     environment: env,
-    missingCritical: profile.missingCritical.filter((m) => !answered.has(m)),
+    missingCritical: profile.missingCritical.filter((m) => !answered.has(m.question)),
   };
 }
 

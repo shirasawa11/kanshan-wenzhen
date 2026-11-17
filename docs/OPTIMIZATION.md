@@ -317,6 +317,37 @@
   - `tsc --noEmit` exit 0
 - **耗额度**：1 次直答（端到端验证），检索 0
 
+### O28 ✅ 缺失条件改为结构化条目（模型标注维度 + 一条只问一件事）
+
+- **动机**：O27 只是止血。只要仍在「用正则从问题文本猜维度」，中文分隔符的语义过载
+  （「及」既连接同义成分，也连接两个独立问题）就必然继续出错；复合问题也永远问不全
+- **动作**：
+  - `user-profile.ts`：`missingCritical` 由 `string[]` 改为 `MissingCondition[]`
+    （`{ dimension, question }`，dimension 六选一：platform / runtime / buildTool / hardware / versions / other）。
+    兼容旧格式：纯字符串自动转成 `dimension: 'other'`
+  - `prompts/deconstruct.ts`：输出规格改为对象数组，并明确要求**一条只问一件事**，
+    给出正反例（禁止举例、列举选项、括号补充）
+  - `clarify.ts`：删除关键词规则表，改为 `DIMENSION_OPTIONS` 维度查表；
+    `other` 且以「是否/有没有」开头时给是/否/不确定
+  - `pipeline.applyAnswers`：维度优先取模型标注值，找不到才退回关键词（旧数据兜底）
+  - `scripts/precompute-cases.ts`：manifest 的 `totalCacheKeys` 改为按**磁盘实际文件**计数
+    （增量重跑时旧逻辑会把 17 个条目记成 3 个）
+- **验证证据**：
+  - 真实解构输出：`[buildTool] 构建工具是哪个`（选项 Maven/Gradle/npm/pip/不确定）、
+    `[versions] 升级前后 LangChain4j 各模块的版本号分别是多少`（自由输入）、
+    `[other] 依赖版本是怎么声明的`（自由输入）、`[versions] Spring Boot 的版本是多少`（自由输入）
+    —— 原来的复合条目被成功拆成两条
+  - 单位断言 6/6：`Maven`→fits、`是`→不写入→unknown、`Gradle`→conflicts、
+    `Ubuntu 22.04`→fits（平台族匹配）、`不确定`→不写入→unknown、`other` 回答→不写环境
+  - 端到端（全部命中预计算缓存）：`/api/clarify` 775 ms、4 条结构化条目；
+    `/api/diagnose` 250 ms、3 卡全 `fits`
+  - 离线校验：`precompute --verify` → **网络调用 0 次 / 16 ms**（重建缓存后）
+  - `tsc` exit 0
+- **代价**：任何 prompt 改动都会让 L3 预计算缓存全部失效，必须重跑 `precompute`。
+  本次重建后目录内 20 个条目，覆盖 8 条查询 × 2 接口 + 3 次直答
+- **遗留**：`multiAngleSearch` 用 `allSettled` 静默丢弃失败的检索（首次重建时有 2/16 条
+  因限流失败却没报警），表现为候选数从 120 掉到 111。预计算时应把失败暴露出来
+
 ---
 
 ## 执行顺序建议
