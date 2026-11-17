@@ -27,10 +27,18 @@ export interface ZhihuUser {
  * 从原始 JSON 文本里无损提取 uid。
  *
  * 不能写成 `JSON.parse(raw).uid`：超过 2^53 的整数会被四舍五入，
- * 例如 969570047710216200 可能变成 969570047710216192。
+ * 例如 9007199254740993 会变成 9007199254740992。
+ *
+ * ★ fail-closed（2026-11-17 测试 agent 指出）：
+ *   正则不认识 JSON 结构，若响应里出现多个 "uid"（嵌套对象、或昵称字符串里
+ *   恰好含有 `"uid":123`），"取第一个"就可能拿到错的那个。
+ *   这里要求「全文恰好出现一次且形态干净」，否则返回 null 让上层报错，
+ *   宁可登录失败，也不要把 A 的历史记到 B 名下。
  */
 export function extractUid(raw: string): string | null {
-  const m = raw.match(/"uid"\s*:\s*"?(\d+)"?/);
+  const matches = raw.match(/"uid"\s*:\s*"?(\d+)"?/g) ?? [];
+  if (matches.length !== 1) return null;
+  const m = matches[0].match(/"uid"\s*:\s*"?(\d+)"?/);
   return m ? m[1] : null;
 }
 

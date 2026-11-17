@@ -1,5 +1,6 @@
 import { NextRequest } from 'next/server';
 import { authorizeUrl, oauthConfigured } from '@/lib/zhihu/oauth';
+import { cookieOptions, redirectWithCookies } from '@/lib/http/redirect';
 
 export const runtime = 'nodejs';
 
@@ -30,11 +31,8 @@ export async function GET(req: NextRequest) {
   const redirectUri = `${origin}/api/auth/callback`;
   const state = crypto.randomUUID();
 
-  const res = Response.redirect(authorizeUrl(redirectUri), 302);
-  // state 仅作尽力而为的关联校验，HttpOnly 防止前端读取
-  res.headers.append(
-    'Set-Cookie',
-    `zh_oauth_state=${state}; Path=/; HttpOnly; SameSite=Lax; Max-Age=600`,
-  );
-  return res;
+  // 不能用 Response.redirect()：它的 headers 是 immutable，追加 Set-Cookie 会抛错
+  return redirectWithCookies(authorizeUrl(redirectUri), [
+    `zh_oauth_state=${state}; ${cookieOptions(origin)}; Max-Age=600`,
+  ]);
 }

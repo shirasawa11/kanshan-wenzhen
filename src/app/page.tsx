@@ -58,16 +58,46 @@ export default function Home() {
   const [rawError, setRawError] = useState<string | null>(null);
   const abortRef = useRef<AbortController | null>(null);
 
-  /** 当前登录用户的 uid（未登录为 null）。历史记录按它归属 */
-  const [meUid, setMeUid] = useState<string | null>(null);
+  /** 当前登录用户（用于历史归属与顶栏展示）。ref 供异步流程读取最新值 */
+  const meRef = useRef<{ uid: string | null; name: string | null; loaded: boolean }>({
+    uid: null,
+    name: null,
+    loaded: false,
+  });
+  const [meInfo, setMeInfo] = useState<{ uid: string | null; name: string | null } | null>(null);
+  const [oauthAvailable, setOauthAvailable] = useState(false);
+
+  async function loadMe(): Promise<{ uid: string | null; name: string | null }> {
+    try {
+      const res = await fetch('/api/me');
+      const d = (await res.json()) as {
+        authenticated: boolean;
+        oauthAvailable: boolean;
+        user?: { uid: string; name: string };
+      };
+      const uid = d.authenticated && d.user ? d.user.uid : null;
+      const name = d.authenticated && d.user ? d.user.name : null;
+      meRef.current = { uid, name, loaded: true };
+      setMeInfo({ uid, name });
+      setOauthAvailable(!!d.oauthAvailable);
+      return { uid, name };
+    } catch {
+      // 网络失败：不标 loaded，下次保存前会再试一次（避免"已登录却存成匿名"）
+      setOauthAvailable(false);
+      return { uid: meRef.current.uid, name: meRef.current.name };
+    }
+  }
+
+  /** 写入历史前确保拿到登录态；已加载则直接返回，不重复请求 */
+  async function ensureMe(): Promise<string | null> {
+    if (meRef.current.loaded) return meRef.current.uid;
+    const r = await loadMe();
+    return r.uid;
+  }
 
   useEffect(() => {
-    fetch('/api/me')
-      .then((r) => r.json())
-      .then((d: { authenticated: boolean; user?: { uid: string } }) => {
-        setMeUid(d.authenticated && d.user ? d.user.uid : null);
-      })
-      .catch(() => setMeUid(null));
+    void loadMe();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
   const busy = stage === 'reading' || stage === 'running';
@@ -250,6 +280,10 @@ export default function Home() {
     const ac = new AbortController();
     abortRef.current = ac;
 
+    // 先确认登录态再开跑：否则会出现"已登录却把记录存成匿名"，
+    // 之后默认视图看不到，用户会以为记录丢了
+    const ownerUid = await ensureMe();
+
     // 本次问诊的卡片累积在这里：done 事件需要完整卡片才能写历史，
     // 而 setCards 是异步的，不能依赖它读当前值
     const collected: SolutionCard[] = [];
@@ -293,14 +327,18 @@ export default function Home() {
                   cards: collected,
                   candidateCount: e.candidateCount ?? 0,
                   domain: lastDomain,
-                  ownerUid: meUid,
+                  ownerUid,
                 }),
               );
               setLogs((l) => [
                 ...l,
                 saved.ok
-                  ? `已存入本机历史（${collected.length} 张卡）`
-                  : '本机历史保存失败：浏览器存储空间不足',
+                  ? `已存入本机历史（${collected.length} 张卡${
+                      saved.dropped > 0 ? `，为腾空间清理了 ${saved.dropped} 条旧记录` : ''
+                    }）`
+                  : saved.reason === 'quota'
+                    ? '本机历史保存失败：浏览器存储空间不足'
+                    : '本机历史保存失败：当前浏览器不支持本地存储',
               ]);
               break;
             }
@@ -328,9 +366,20 @@ export default function Home() {
       <header className="mb-8">
         <div className="flex flex-wrap items-baseline justify-between gap-2">
           <h1 className="text-2xl font-bold">看山问诊</h1>
-          <a href="/history" className="text-sm text-slate-500 underline hover:text-slate-700">
-            问诊历史 →
-          </a>
+          <div className="flex flex-wrap items-center gap-3 text-sm text-slate-500">
+            {meInfo?.name ? (
+              <span>已登录：{meInfo.name}</span>
+            ) : (
+              oauthAvailable && (
+                <a href="/api/auth/login" className="underline hover:text-slate-700">
+                  用知乎账号登录
+                </a>
+              )
+            )}
+            <a href="/history" className="underline hover:text-slate-700">
+              问诊历史 →
+            </a>
+          </div>
         </div>
         <p className="mt-1.5 text-sm text-slate-600">
           知乎上的答案不缺，缺的是——<strong className="text-slate-900">这个答案对我还成立吗</strong>

@@ -40,7 +40,15 @@ export type Premise = z.infer<typeof PremiseSchema>;
 // 证据
 // ============================================================
 export const EvidenceSchema = z.object({
-  url: z.string(),
+  /**
+   * 只接受 http(s)。
+   *
+   * 证据链接会直接渲染成 <a href>，若混入 `javascript:` 就是点击即执行。
+   * 虽然当前 URL 来自知乎接口而非模型生成，但纵深防御的成本只有一行。
+   */
+  url: z
+    .string()
+    .refine((u) => /^https?:\/\//i.test(u), { message: '证据链接必须是 http(s)' }),
   title: z.string(),
   /** 知乎官方权威分级 1-4。与赞数是独立信号，是重排核心依据 */
   authorityLevel: z.union([z.literal(1), z.literal(2), z.literal(3), z.literal(4)]),

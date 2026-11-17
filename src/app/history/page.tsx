@@ -32,6 +32,7 @@ export default function HistoryPage() {
   const [openId, setOpenId] = useState<string | null>(null);
   const [loaded, setLoaded] = useState(false);
   const [showAll, setShowAll] = useState(false);
+  const [oauthMsg, setOauthMsg] = useState<{ ok: boolean; text: string } | null>(null);
 
   useEffect(() => {
     setRecords(loadHistory());
@@ -40,13 +41,33 @@ export default function HistoryPage() {
       .then(setMe)
       .catch(() => setMe({ authenticated: false, oauthAvailable: false }))
       .finally(() => setLoaded(true));
+
+    /**
+     * 消费登出回调里的 ?oauth=ok|failed。
+     * 此前 callback 会写这个参数但全仓没人读，等于登录失败对用户完全静默。
+     */
+    const q = new URLSearchParams(window.location.search);
+    const status = q.get('oauth');
+    if (status === 'ok') {
+      setOauthMsg({ ok: true, text: '登录成功' });
+    } else if (status === 'failed') {
+      setOauthMsg({ ok: false, text: `登录失败：${q.get('reason') ?? '未知原因'}` });
+    }
+    if (status) {
+      // 清掉 URL 上的参数，避免刷新时重复提示
+      window.history.replaceState(null, '', window.location.pathname);
+    }
   }, []);
 
   const uid = me?.authenticated ? (me.user?.uid ?? null) : null;
   const visible = showAll ? records : listForOwner(records, uid);
 
   function remove(id: string) {
-    deleteRecord(id);
+    if (!deleteRecord(id)) {
+      // 写失败时不要做乐观更新：否则用户以为删掉了，刷新又回来
+      window.alert('删除失败：当前浏览器存储不可用');
+      return;
+    }
     setRecords(loadHistory());
     if (openId === id) setOpenId(null);
   }
@@ -72,6 +93,25 @@ export default function HistoryPage() {
           ，不上传、不同步。换设备或清缓存会丢失。
         </p>
       </header>
+
+      {oauthMsg && (
+        <div
+          className={`mb-4 rounded-lg border px-3 py-2 text-sm ${
+            oauthMsg.ok
+              ? 'border-green-300 bg-green-50 text-green-900'
+              : 'border-amber-300 bg-amber-50 text-amber-900'
+          }`}
+        >
+          {oauthMsg.text}
+          <button
+            type="button"
+            onClick={() => setOauthMsg(null)}
+            className="ml-3 text-xs underline opacity-70"
+          >
+            知道了
+          </button>
+        </div>
+      )}
 
       <div className="mb-4 flex flex-wrap items-center gap-3 rounded-xl border border-slate-200 bg-slate-50 px-3 py-2 text-sm">
         {!loaded && <span className="text-slate-400">读取登录状态…</span>}
@@ -100,7 +140,12 @@ export default function HistoryPage() {
             {me?.expired && <span className="text-amber-700">登录已过期，重新登录即可</span>}
           </>
         )}
-        {uid && (
+        {(!uid && records.some((r) => r.ownerUid)) && (
+          <span className="text-xs text-slate-500">
+            本机另有 {records.filter((r) => r.ownerUid).length} 条账号记录，登录后可见
+          </span>
+        )}
+        {(records.length > visible.length || showAll) && (
           <label className="ml-auto flex items-center gap-2 text-xs text-slate-500">
             <input
               type="checkbox"

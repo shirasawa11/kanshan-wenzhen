@@ -28,7 +28,9 @@ import { extractUid } from '../../src/lib/zhihu/identity';
 class FakeStorage implements StorageLike {
   map = new Map<string, string>();
   failNextWrites = 0;
+  failReads = false;
   getItem(k: string) {
+    if (this.failReads) throw new Error('read blocked');
     return this.map.get(k) ?? null;
   }
   setItem(k: string, v: string) {
@@ -173,6 +175,43 @@ async function main() {
       uid === '969570047710216200' && extractUid(lossyRaw) === '9007199254740993',
       `真实 uid 提取=${uid}；2^53+1 提取=${extractUid(lossyRaw)}，若走 JSON.parse 会变成 ${lossy}`,
     ]);
+  }
+
+  // ---- 7. uid 出现多次：必须 fail-closed ----
+  {
+    const ambiguous = '{"author":{"uid":999},"uid":123}';
+    // JSON 字符串里的引号是转义的（\"uid\"），原始文本层面不会被误命中
+    const inName = '{"name":"x \\"uid\\":123","uid":456}';
+    rows.push([
+      'uid 出现多次 → 返回 null；字符串内嵌的不算（转义后不命中）',
+      extractUid(ambiguous) === null && extractUid(inName) === '456',
+      `嵌套对象=${extractUid(ambiguous)}，昵称含 uid=${extractUid(inName)}（取到真实的 456）`,
+    ]);
+  }
+
+  // ---- 8. 读失败时不得覆盖写 ----
+  {
+    const s = new FakeStorage();
+    saveRecord(rec(1), s);
+    const before = s.getItem(HISTORY_KEY);
+    s.failReads = true; // 之后读一律抛错
+    const saved = saveRecord(rec(2), s);
+    const deleted = deleteRecord('whatever', s);
+    s.failReads = false;
+    const after = s.getItem(HISTORY_KEY);
+    rows.push([
+      '读失败时拒绝写入，已有数据不被冲掉',
+      !saved.ok && saved.reason === 'unavailable' && deleted === false && before === after,
+      `save=${JSON.stringify(saved)}，delete=${deleted}，数据是否原样：${before === after}`,
+    ]);
+  }
+
+  // ---- 9. 删除成功返回 true ----
+  {
+    const s = new FakeStorage();
+    const r = rec(1);
+    saveRecord(r, s);
+    rows.push(['删除成功返回 true', deleteRecord(r.id, s) === true, `返回 ${deleteRecord('x', s)}（不存在时返回 false）`]);
   }
 
   let pass = 0;

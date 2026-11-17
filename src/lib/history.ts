@@ -60,15 +60,26 @@ function defaultStorage(): StorageLike | null {
  * 容错策略：**单条坏数据只丢那一条**，不让整个历史打不开。
  * 用户看不到历史时第一反应是"东西没了"，这比丢一条严重得多。
  */
+/**
+ * 读取原始串，并区分「读失败」与「读不到」。
+ *
+ * ★ 为什么要区分（2026-11-17 测试 agent 指出）：
+ *   旧实现读失败时返回空数组，而写入是"先读后整表覆盖"。
+ *   一旦出现"读抛错、写却成功"的组合（隐私模式、配额异常等），
+ *   就会把整段历史静默覆盖成 1 条甚至 0 条。读失败时必须拒绝写。
+ */
+function readRaw(storage: StorageLike): { raw: string | null; error: boolean } {
+  try {
+    return { raw: storage.getItem(HISTORY_KEY), error: false };
+  } catch {
+    return { raw: null, error: true };
+  }
+}
+
 export function loadHistory(storage: StorageLike | null = defaultStorage()): HistoryRecord[] {
   if (!storage) return [];
-  let raw: string | null = null;
-  try {
-    raw = storage.getItem(HISTORY_KEY);
-  } catch {
-    return [];
-  }
-  if (!raw) return [];
+  const { raw, error } = readRaw(storage);
+  if (error || !raw) return [];
 
   let parsed: unknown;
   try {
@@ -100,6 +111,9 @@ export function saveRecord(
 ): SaveResult {
   if (!storage) return { ok: false, reason: 'unavailable' };
 
+  // 读失败就别写：整表覆盖会把已有记录冲掉
+  if (readRaw(storage).error) return { ok: false, reason: 'unavailable' };
+
   const existing = loadHistory(storage).filter((r) => r.id !== record.id);
   let next = [record, ...existing];
   let dropped = 0;
@@ -125,13 +139,16 @@ export function saveRecord(
   return { ok: false, reason: 'quota' };
 }
 
-export function deleteRecord(id: string, storage: StorageLike | null = defaultStorage()): void {
-  if (!storage) return;
+export function deleteRecord(id: string, storage: StorageLike | null = defaultStorage()): boolean {
+  if (!storage) return false;
+  // 读失败时不写，避免把整段历史覆盖成空
+  if (readRaw(storage).error) return false;
   const next = loadHistory(storage).filter((r) => r.id !== id);
   try {
     storage.setItem(HISTORY_KEY, JSON.stringify(next));
+    return true;
   } catch {
-    /* 写不进去就当没删成，下次再说 */
+    return false;
   }
 }
 
