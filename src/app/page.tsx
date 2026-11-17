@@ -8,13 +8,19 @@ import { StateNotice } from '@/components/StateNotice';
 import { CANCELLED_NOTICE, classifyError, emptyResultNotice, type ClassifiedError } from '@/lib/errors';
 import type { SolutionCard } from '@/lib/schema/solution-card';
 
+/**
+ * ★ 这段文本必须与 cases/precomputed/manifest.json 里 case-001 的 userInput 逐字节一致。
+ * 原因：L3 预计算缓存以「输入文本的 sha256」为键，差一个字符就命中不了，
+ * 会绕过缓存去打真实接口——而真实接口需要 ZHIHU_ACCESS_SECRET，没有就报错。
+ * 改动这里时，同步改 manifest（或重跑 npm run precompute）。
+ */
 const EXAMPLE = `Spring Boot 项目接入 LangChain4j，之前跑得好好的，就升了一个 patch 版本，代码一行没改，重启直接报错：
 
 Caused by: java.lang.NoSuchMethodError:
     dev.langchain4j.model.openai.OpenAiChatModel.<init>(Ldev/langchain4j/model/openai/OpenAiChatModel$Builder;)V
-    at dev.langchain4j.spring.boot.starter...ChatModelAutoConfig
+    at dev.langchain4j.spring.boot.starter...ChatModelAutoConfig (OpenAiChatModelAutoConfig.java:42)
 
-完全不知道哪里出了问题。`;
+完全不知道哪里出了问题，谁动了我的代码？`;
 
 export default function Home() {
   const [input, setInput] = useState('');
