@@ -32,7 +32,9 @@ export default function HistoryPage() {
   const [openId, setOpenId] = useState<string | null>(null);
   const [loaded, setLoaded] = useState(false);
   const [showAll, setShowAll] = useState(false);
-  const [oauthMsg, setOauthMsg] = useState<{ ok: boolean; text: string } | null>(null);
+  const [oauthStatus, setOauthStatus] = useState<{ status: 'ok' | 'failed'; reason?: string } | null>(
+    null,
+  );
 
   useEffect(() => {
     setRecords(loadHistory());
@@ -43,24 +45,42 @@ export default function HistoryPage() {
       .finally(() => setLoaded(true));
 
     /**
-     * 消费登出回调里的 ?oauth=ok|failed。
+     * 消费登录回调里的 ?oauth=ok|failed。
      * 此前 callback 会写这个参数但全仓没人读，等于登录失败对用户完全静默。
+     *
+     * ★ 成功不能只信 URL：`/history?oauth=ok` 谁都能手敲。
+     *   真正的判据是 /api/me 是否拿到了登录态，见下面 banner 的推导。
      */
     const q = new URLSearchParams(window.location.search);
     const status = q.get('oauth');
-    if (status === 'ok') {
-      setOauthMsg({ ok: true, text: '登录成功' });
-    } else if (status === 'failed') {
-      setOauthMsg({ ok: false, text: `登录失败：${q.get('reason') ?? '未知原因'}` });
+    if (status === 'ok') setOauthStatus({ status: 'ok' });
+    else if (status === 'failed') {
+      setOauthStatus({ status: 'failed', reason: q.get('reason') ?? '未知原因' });
     }
     if (status) {
-      // 清掉 URL 上的参数，避免刷新时重复提示
-      window.history.replaceState(null, '', window.location.pathname);
+      // 清掉 URL 上的参数，避免刷新时重复提示（保留 Next 写入的 history.state）
+      window.history.replaceState(window.history.state, '', window.location.pathname);
     }
   }, []);
 
   const uid = me?.authenticated ? (me.user?.uid ?? null) : null;
   const visible = showAll ? records : listForOwner(records, uid);
+
+  /**
+   * 登录结果横幅。
+   * `?oauth=ok` 必须与「/api/me 真的返回了登录态」双重确认，
+   * 否则任何人手敲 URL 都能伪造一条绿色的「登录成功」。
+   */
+  const banner = (() => {
+    if (!oauthStatus) return null;
+    if (oauthStatus.status === 'failed') {
+      return { ok: false, text: `登录失败：${oauthStatus.reason}` };
+    }
+    if (!me) return null; // 登录态还没加载完，先不表态
+    return me.authenticated
+      ? { ok: true, text: '登录成功' }
+      : { ok: false, text: '登录未完成：没有拿到有效登录态，请重新登录' };
+  })();
 
   function remove(id: string) {
     if (!deleteRecord(id)) {
@@ -94,18 +114,18 @@ export default function HistoryPage() {
         </p>
       </header>
 
-      {oauthMsg && (
+      {banner && (
         <div
           className={`mb-4 rounded-lg border px-3 py-2 text-sm ${
-            oauthMsg.ok
+            banner.ok
               ? 'border-green-300 bg-green-50 text-green-900'
               : 'border-amber-300 bg-amber-50 text-amber-900'
           }`}
         >
-          {oauthMsg.text}
+          {banner.text}
           <button
             type="button"
-            onClick={() => setOauthMsg(null)}
+            onClick={() => setOauthStatus(null)}
             className="ml-3 text-xs underline opacity-70"
           >
             知道了

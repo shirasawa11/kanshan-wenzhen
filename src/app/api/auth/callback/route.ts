@@ -1,5 +1,5 @@
 import { NextRequest } from 'next/server';
-import { exchangeToken } from '@/lib/zhihu/oauth';
+import { decideOAuthState, exchangeToken } from '@/lib/zhihu/oauth';
 import { cookieOptions, redirectWithCookies } from '@/lib/http/redirect';
 
 export const runtime = 'nodejs';
@@ -42,22 +42,18 @@ export async function GET(req: NextRequest) {
   const returnedState = url.searchParams.get('state');
   const cookieState = req.cookies.get('zh_oauth_state')?.value;
 
-  if (!cookieState) {
-    // 没有发起过授权的会话：不能接这个 code
-    return fail('登录会话已过期或不存在，请从「用知乎账号登录」重新发起');
-  }
-  if (returnedState && returnedState !== cookieState) {
-    return fail('state 校验失败：回调与发起授权的会话不一致，请重新登录');
-  }
-  if (!returnedState) {
+  const verdict = decideOAuthState(cookieState, returnedState);
+  if (!verdict.ok) return fail(verdict.reason);
+  if (verdict.warned) {
     console.warn('[oauth] 回调未回传 state，已跳过 CSRF 校验（官方文档记录过该协议偏差）');
   }
 
   try {
     const { accessToken, expiresIn } = await exchangeToken(code, `${origin}/api/auth/callback`);
-    return redirectWithCookies(`${origin}/history`, [
+    const maxAge = Math.floor(Number(expiresIn) || 3600);
+    return redirectWithCookies(`${origin}/history?oauth=ok`, [
       // token 可能含 URL 不安全字符，编码后再放进 cookie
-      `zh_oauth_token=${encodeURIComponent(accessToken)}; ${cookieOptions(origin)}; Max-Age=${expiresIn}`,
+      `zh_oauth_token=${encodeURIComponent(accessToken)}; ${cookieOptions(origin)}; Max-Age=${maxAge}`,
       // 一次性 state 用完即清，避免重放
       `zh_oauth_state=; ${cookieOptions(origin)}; Max-Age=0`,
     ]);

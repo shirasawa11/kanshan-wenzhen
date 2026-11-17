@@ -1060,3 +1060,22 @@
 1. 用户在浏览器走一遍：问诊 → 看历史 → 展开详情 → 删除
 2. 申请 OAuth 凭据后联调登录
 3. 重拍截图 / 部署 AiWorks
+
+### 补充：两轮测试 agent 复核（同一会话）
+
+两轮都判**不通过**，共抓出 6 条必修。全部已修，并补了能守住它们的测试。
+
+| 轮次 | 问题 | 修法 |
+| --: | :-- | :-- |
+| 1 | `Response.redirect()` 的 headers 是 immutable，追加 `Set-Cookie` 必抛错 → **登录三路由全 500** | 实测确认 `THROWS: immutable`；新增 `redirectWithCookies()` 手工构造 302 |
+| 1 | `?oauth=ok/failed` 无生产方/消费方，登录反馈静默 | callback 带上参数，history 页消费并展示 |
+| 1 | `ownerUid` 在「跑完才取」→ 已登录可能存成匿名 | 改为开跑前 `ensureMe()` |
+| 1 | `state` 校验可被「无 cookie」绕过 | 改为 fail-closed，并抽出纯函数 `decideOAuthState` |
+| 2 | **`state` 从没发给授权端点** → 校验永不执行 | `authorizeUrl(uri, state)` 写入 URL + cookie |
+| 2 | 成功回调没带 `?oauth=ok` → 绿色横幅是死代码 | 补参数，且用 `/api/me` 结果把关（防伪造） |
+
+顺手加固：读失败时拒绝整表覆盖写；`deleteRecord` 返回布尔；`extractUid` 多次出现即 fail-closed；
+证据 URL 限 http(s)；`/api/me` 去掉二次 decode；`Max-Age` 取整；退出登录同时清 state cookie。
+
+**新增测试** `scripts/tests/auth-state.test.ts`（3/3）：state 四分支判定、302 多 Set-Cookie、
+`authorizeUrl` 必须带 state。四套测试合计 **27/27**（history 11 + search 7 + zhida 6 + auth 3）。

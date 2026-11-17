@@ -432,16 +432,28 @@
   - `src/app/history/page.tsx`：列表 + 展开详情（直接渲染已存卡片）+ 删除 + 清空
   - `src/app/page.tsx`：问诊成功后写入历史；顶栏加「问诊历史」入口
 - **验证证据**：
-  - `scripts/tests/history.test.ts` **8/8**：读回 / 超限淘汰 / 坏数据容错 / 砍半重试 / 写满报 quota /
-    按 uid 过滤 / 删除与清空 / uid 无损（`2^53+1` 走 `JSON.parse` 会变成 `9007199254740992`）
-  - `tsc --noEmit` exit 0；`next build` exit 0（新增 `/history` 5.37 kB、`/api/me`、`/api/auth/logout`）
-  - 路由实测：`/` 200、`/history` 200、`/api/me` → `{"authenticated":false,"oauthAvailable":false}`
+  - `scripts/tests/history.test.ts` **11/11**：读回 / 超限淘汰 / 坏数据容错 / 砍半重试 / 写满报 quota /
+    按 uid 过滤 / 删除清空 / uid 无损（`2^53+1` 走 `JSON.parse` 会变成 `9007199254740992`）/
+    uid 多次出现 fail-closed / 读失败拒绝覆盖写 / 删除返回布尔
+  - `scripts/tests/auth-state.test.ts` **3/3**：state 四分支判定 / 302 多 Set-Cookie / authorizeUrl 带 state
+  - 四套测试合计 **27/27**；`tsc --noEmit` exit 0；`next build` exit 0
+  - 路由实测：`/` 200、`/history` 200、`/api/me` → `{"authenticated":false,"oauthAvailable":false}`；
+    `/api/auth/logout` → 302 + 清 cookie；`/api/auth/callback` 无 state cookie → 302 拒绝
 - **耗额度**：0 次直答、0 次检索（历史是读本地，打开历史不重算）
+- **两轮测试 agent 抓出的必修项（已全部修复）**：
+  1. `Response.redirect()` 的 headers 是 immutable，追加 `Set-Cookie` 必抛错 → **登录三路由实际全 500**
+     （实测 `THROWS: immutable`），改用 `redirectWithCookies()`
+  2. `state` 只写 cookie 没写进授权 URL → CSRF 校验永不执行；已 `authorizeUrl(uri, state)`
+  3. 成功回调漏了 `?oauth=ok` → 绿色横幅是死代码；已补，并用 `/api/me` 结果把关防伪造
+  4. `ownerUid` 取晚了会存成匿名；改为开跑前 `ensureMe()`
+  5. `?oauth=failed` 无人消费导致登录失败静默；已在历史页展示原因
+  6. state 无 cookie 时可绕过；已 fail-closed
 - **遗留（关键）**：
-  - **登录无法端到端验证**：缺 `ZHIHU_OAUTH_APP_ID` / `APP_KEY`，只验证到「未配置时优雅降级」
-  - OAuth token 仅 1 小时且官方无 refresh_token → 用户每小时要重新登录，需要更友好的过期提示
-  - 平台若不回传 `state`，CSRF 校验只能降级为日志告警
-  - localStorage 约 5 MB、换设备即丢；文案已如实写「本机」，不允许出现「云端同步」
+  - **登录仍无法端到端验证**：缺 `ZHIHU_OAUTH_APP_ID` / `APP_KEY`，只验证到「未配置时优雅降级」
+  - OAuth token 仅 1 小时且官方无 refresh_token → 用户每小时要重新登录
+  - 平台若不回传 `state`，CSRF 校验只能降级为日志告警（已把 state 发出去，回传与否取决于平台）
+  - localStorage 约 5 MB、换设备即丢；文案已如实写「本机」
+  - 「显示本机全部记录」可跨账号查看同设备记录（UI 有标注），属设备信任模型而非账号隔离
 
 ---
 

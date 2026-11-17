@@ -32,7 +32,7 @@ export async function GET(req: NextRequest) {
   const state = crypto.randomUUID();
 
   // 不能用 Response.redirect()：它的 headers 是 immutable，追加 Set-Cookie 会抛错
-  return redirectWithCookies(authorizeUrl(redirectUri), [
+  return redirectWithCookies(authorizeUrl(redirectUri, state), [
     `zh_oauth_state=${state}; ${cookieOptions(origin)}; Max-Age=600`,
   ]);
 }

@@ -5,15 +5,6 @@ import { fetchZhihuUser } from '@/lib/zhihu/identity';
 export const runtime = 'nodejs';
 export const dynamic = 'force-dynamic';
 
-/** cookie 里存的是 encodeURIComponent 过的 token，这里做一次安全解码 */
-function decodeToken(raw: string): string {
-  try {
-    return decodeURIComponent(raw);
-  } catch {
-    return raw;
-  }
-}
-
 /**
  * 当前登录态
  *
@@ -24,18 +15,21 @@ function decodeToken(raw: string): string {
  *   前端据此显示"登录"按钮即可，不该当成服务故障。
  *
  * ★ token 只在服务端使用，绝不回传前端。
+ *
+ * ★ 不做二次 decode：`NextRequest.cookies` 读取时已经 decode 过一次
+ *   （Next 15 的 RequestCookies），这里再 decode 会把 token 里字面的 `%XX` 解坏。
  */
 export async function GET(req: NextRequest) {
-  const raw = req.cookies.get('zh_oauth_token')?.value;
+  const token = req.cookies.get('zh_oauth_token')?.value;
   const available = oauthConfigured();
   const noStore = { 'Cache-Control': 'no-store' };
 
-  if (!raw) {
+  if (!token) {
     return Response.json({ authenticated: false, oauthAvailable: available }, { headers: noStore });
   }
 
   try {
-    const user = await fetchZhihuUser(decodeToken(raw));
+    const user = await fetchZhihuUser(token);
     return Response.json(
       { authenticated: true, oauthAvailable: available, user },
       { headers: noStore },

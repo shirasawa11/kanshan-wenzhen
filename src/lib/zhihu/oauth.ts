@@ -42,15 +42,42 @@ export function oauthConfigured(): boolean {
  * ★ redirect_uri 必须与黑客松后台登记的地址**完全一致**（官方 FAQ）。
  *   为避免「本地开发用 localhost、线上用正式域名」导致的不一致，
  *   支持用 ZHIHU_OAUTH_REDIRECT_URI 显式固定，优先级高于运行时推导。
+ *
+ * ★ state 必须真的发给授权端点（2026-11-17 测试 agent 指出）：
+ *   上一版把 state 写进了 cookie 却没放进 URL，平台自然无 state 可回传，
+ *   于是回调永远走「平台未回传 state」的放行分支——等于没有任何 CSRF 防护，
+ *   却让人以为做了校验。现在 state 同时下发到 URL 与 cookie。
  */
-export function authorizeUrl(fallbackRedirectUri: string): string {
+export function authorizeUrl(fallbackRedirectUri: string, state?: string): string {
   const appId = process.env.ZHIHU_OAUTH_APP_ID;
   if (!appId) throw new Error('ZHIHU_OAUTH_APP_ID 未配置');
   const u = new URL(`${OAUTH_BASE}/authorize`);
   u.searchParams.set('app_id', appId);
   u.searchParams.set('redirect_uri', resolveRedirectUri(fallbackRedirectUri));
   u.searchParams.set('response_type', 'code');
+  if (state) u.searchParams.set('state', state);
   return u.toString();
+}
+
+/**
+ * state 判定（纯函数，便于测试）。
+ *
+ *   cookie 不存在      → 拒绝（没发起过授权，不能接这个 code）
+ *   回传了且不一致     → 拒绝
+ *   回传了且一致       → 通过
+ *   未回传（平台偏差） → 放行并警告（官方文档记录过该偏差）
+ */
+export function decideOAuthState(
+  cookieState: string | undefined,
+  returnedState: string | null,
+): { ok: true; warned: boolean } | { ok: false; reason: string } {
+  if (!cookieState) {
+    return { ok: false, reason: '登录会话已过期或不存在，请从「用知乎账号登录」重新发起' };
+  }
+  if (returnedState && returnedState !== cookieState) {
+    return { ok: false, reason: 'state 校验失败：回调与发起授权的会话不一致，请重新登录' };
+  }
+  return { ok: true, warned: !returnedState };
 }
 
 /**
