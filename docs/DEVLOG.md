@@ -1138,3 +1138,36 @@
 1. 推到私有 GitHub 仓库（凭据在本机 Credential Manager，用户需先建空仓库）
 2. 部署路径二选一：云主机（已备脚本）或云托管（已备 Dockerfile）
 3. OAuth 凭据到手后补登录联调
+
+### 补充：推送私有仓库 + 一个真坑
+
+**仓库**：<https://github.com/shirasawa11/kanshan-wenzhen>（私有）。
+未授权访问 `api.github.com/repos/...` 返回 **404**，说明私有生效；`ls-remote` 的 `main` 与本地 HEAD 一致。
+
+**推送前的密钥扫描**（先查再推，不是推完再查）：
+
+| 检查 | 命令 | 结果 |
+| :-- | :-- | :-- |
+| 密钥是否进过历史 | `git log --all -S'22dec277…'` | 0 命中 |
+| `.env.local` 是否被跟踪 | `git log --all -- .env.local` | 从未跟踪 |
+| 工作区被跟踪文件里是否有密钥 | `git grep -l '22dec277'` | 无 |
+
+**坑：本机 git 全局配了 `socks5://127.0.0.1:7897`，走代理推 GitHub 会失败。**
+
+```
+fatal: unable to access 'https://github.com/...': TLS connect error:
+error:0A000126:SSL routines::unexpected eof while reading
+```
+
+排查顺序（先分清是"网络不通"还是"代理配错"）：
+
+1. `curl https://github.com` → **200，1.9s** ⇒ 直连没问题，不是网络挂了
+2. `netsh winhttp show proxy` → Direct；环境变量无 proxy
+3. `git config --global --get http.proxy` → `socks5://127.0.0.1:7897`，端口确实在听 ⇒ **代理在跑但过不了 TLS**
+4. `git -c http.proxy= -c https.proxy= push` → 成功
+
+处理：只对**本仓库**设 `http.proxy=""` / `https.proxy=""`，不动全局配置
+（全局那行可能是用户其它仓库在用，改了会连累别人）。以后这个报错再出现，先想这条。
+
+**决策**：用户选定**云托管**（默认域名免备案、SSE 原生支持）。云主机的
+`bootstrap.sh` / `kanshan.service` / `nginx.conf.example` 保留，作为演示前的 Plan B。
