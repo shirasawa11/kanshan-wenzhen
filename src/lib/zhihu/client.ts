@@ -245,8 +245,9 @@ export async function multiAngleSearch(
 // ============================================================
 const zhidaLimit = pLimit(1);
 
-/** 实测 10s 间隔第 4 次仍 429，取 7s 并配合退避 */
-const MIN_GAP_MS = 7000;
+/** 实测 10s 间隔第 4 次仍 429，取 7s 并配合退避。测试可用 ZHIDA_MIN_GAP_MS 覆盖 */
+const DEFAULT_MIN_GAP_MS = 7000;
+const minGap = () => Number(process.env.ZHIDA_MIN_GAP_MS ?? DEFAULT_MIN_GAP_MS);
 let lastCallAt = 0;
 
 export interface ZhidaOptions {
@@ -256,34 +257,107 @@ export interface ZhidaOptions {
   noCache?: boolean;
 }
 
+/** 网关页 / 网络抖动的短退避：1.5s → 2.7s → 4.9s（测试可用 ZHIDA_SHORT_BACKOFF_MS 覆盖） */
+const shortBackoff = (attempt: number) =>
+  Number(process.env.ZHIDA_SHORT_BACKOFF_MS ?? 1500) * Math.pow(1.8, attempt);
+
 async function rawZhida(prompt: string, model: ZhidaModel, retries: number): Promise<string> {
   for (let attempt = 0; attempt <= retries; attempt++) {
     // 强制最小间隔
+    const gap = minGap();
     const since = Date.now() - lastCallAt;
-    if (since < MIN_GAP_MS) await sleep(MIN_GAP_MS - since);
+    if (since < gap) await sleep(gap - since);
     lastCallAt = Date.now();
 
-    const res = await fetch(ZHIDA_URL, {
-      method: 'POST',
-      headers: headers(),
-      body: JSON.stringify({ model, messages: [{ role: 'user', content: prompt }], stream: false }),
-    });
+    let res: Response;
+    let text: string;
+    try {
+      res = await fetch(ZHIDA_URL, {
+        method: 'POST',
+        headers: headers(),
+        body: JSON.stringify({ model, messages: [{ role: 'user', content: prompt }], stream: false }),
+        // 超时兜底：直答是串行（pLimit(1)），一个挂死的请求会把后面所有调用堵住
+        signal: AbortSignal.timeout(90_000),
+      });
+      text = await res.text();
+    } catch (e: any) {
+      /**
+       * 网络层失败（超时、连接重置、DNS）也要重试。
+       *
+       * ★ 2026-11-17 测试 agent 指出：网关故障常伴随连接重置，
+       *   而旧代码对 `fetch` 抛错完全不重试，直接冒泡；
+       *   由于直答并发是 1，一次挂死会阻塞后续所有调用。
+       */
+      if (attempt < retries) {
+        await sleep(shortBackoff(attempt));
+        continue;
+      }
+      throw new Error(`直答请求失败（网络层，已重试 ${retries} 次）：${e?.message ?? String(e)}`);
+    }
 
+    const contentType = res.headers.get('content-type') ?? '';
+
+    /**
+     * 429 优先判断，且**不看响应体形态**。
+     *
+     * 限流可能以 JSON 或网关页两种形态返回，退避档位应当由状态码决定，
+     * 否则同一个 429 会因 body 不同而走 7s 或 1.5s 两套节奏。
+     */
     if (res.status === 429) {
       if (attempt >= retries) throw new Error('直答限流，重试耗尽（实测约每窗口 3 次）');
-      // 指数退避 7s → 11s → 18s → 29s
-      const wait = MIN_GAP_MS * Math.pow(1.6, attempt);
-      await sleep(wait);
+      await sleep(minGap() * Math.pow(1.6, attempt));
       continue;
     }
 
-    const text = await res.text();
-    let data: any;
+    /**
+     * 5xx 也优先重试，同样不看 body。
+     * 服务端 502/503 时而返回 JSON 错误体、时而返回网关 HTML，两者都是瞬时可恢复。
+     */
+    if (res.status >= 500) {
+      if (attempt < retries) {
+        await sleep(shortBackoff(attempt));
+        continue;
+      }
+      const head = text.replace(/\s+/g, ' ').slice(0, 120);
+      throw new Error(
+        `直答服务端错误（HTTP ${res.status}${res.statusText ? ' ' + res.statusText : ''}` +
+          `${contentType ? `，content-type: ${contentType.split(';')[0]}` : ''}，已重试 ${retries} 次）：${head}`,
+      );
+    }
+
+    let data: any = null;
     try {
       data = JSON.parse(text);
     } catch {
-      throw new Error(`直答返回非 JSON: ${text.slice(0, 200)}`);
+      /* 非 JSON：下面统一处理，区分网关页与真正的接口错误 */
     }
+
+    /**
+     * 非 JSON 响应 —— 实测多为平台网关（`server: BLB`）临时返回的 HTML 拦截页。
+     *
+     * ★ 2026-11-17 真实事故：用户带着澄清回答跑问诊，直答返回一张 HTML，
+     *   界面只显示「直答返回非 JSON: <!doctype html>…」——既没有状态码，
+     *   也没有重试（旧代码只对 429 重试），用户完全无法判断发生了什么。
+     *   随后用同样的 30.8 KB prompt 直连复现，拿到的是 200 + 正常 JSON，
+     *   说明**接口本身没问题，是偶发的网关页**。
+     *
+     * 处理：把状态码与 content-type 带进错误；`200 + 网页` 与 `403 + 网页`
+     * 都当成偶发拦截图重试，401/400/404 这类不重试。
+     */
+    if (!data) {
+      const transient = res.ok || res.status === 403;
+      if (transient && attempt < retries) {
+        await sleep(shortBackoff(attempt));
+        continue;
+      }
+      const head = text.replace(/\s+/g, ' ').slice(0, 120);
+      throw new Error(
+        `直答返回了网页而不是 JSON（HTTP ${res.status}${res.statusText ? ' ' + res.statusText : ''}` +
+          `${contentType ? `，content-type: ${contentType.split(';')[0]}` : ''}）：${head}`,
+      );
+    }
+
+
     if (!res.ok || data.error) {
       throw new Error(`直答失败 HTTP ${res.status}: ${data.error?.message ?? text.slice(0, 200)}`);
     }

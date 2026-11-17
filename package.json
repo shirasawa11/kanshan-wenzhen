@@ -10,6 +10,7 @@
     "lint": "next lint",
     "typecheck": "tsc --noEmit",
     "test:search": "tsx scripts/tests/multi-angle-search.test.ts",
+    "test:zhida": "tsx scripts/tests/zhida-gateway.test.ts",
     "check-env": "node scripts/check-env.mjs",
     "eval": "tsx scripts/eval.ts",
     "precompute": "tsx scripts/precompute-cases.ts",

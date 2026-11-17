@@ -88,6 +88,22 @@ const RULES: Rule[] = [
       retryable: true,
     }),
   },
+  /**
+   * 平台网关返回网页而不是数据（2026-11-17 真实事故）
+   *
+   * ★ 必须排在 structure 之前：错误串里含「JSON」二字，
+   *   否则会被判成「模型没按约定格式返回」，把网关故障说成模型的问题。
+   */
+  {
+    test: /返回了网页而不是 JSON|text\/html|<!doctype|<html/i,
+    build: () => ({
+      kind: 'server',
+      title: '知乎接口返回了一张网页，不是数据',
+      detail: '这是平台网关（多为临时拦截或过载），不是你的环境问题，也不是配置错误。',
+      action: '点「重试」，或等一两分钟再试；系统已自动重试过，仍失败说明网关此时不稳定。',
+      retryable: true,
+    }),
+  },
   {
     test: /结构校验|JSON|Unexpected token|非 JSON|parse/i,
     build: () => ({

@@ -377,6 +377,45 @@
   - `Code=10001`（参数错）落到 fallback `server`，文案不准；503 返回 HTML 会被判成 `structure`
   - 正常 precompute 的 `✓` / `△` 两行只有代码审查，没有执行证据（风险极低）
 
+### O30 ✅ 直答返回 HTML 网关页时，界面只说「非 JSON」，丢掉状态码且不重试
+
+- **现象**（用户实测）：带着澄清回答跑问诊，界面报
+  `直答返回非 JSON: <!doctype html><html lang=zh-CN>…`
+- **排查过程**：
+  - 直连 `v1/chat/completions` 最小 prompt 两次 → 均为 `200 + application/json`（响应头 `server: BLB`）
+  - 用**完全相同的 30.8 KB 抽取 prompt**（18 条证据 + 澄清回答）复现 → 同样 `200 + JSON`，抽取正常
+  - 结论：接口本身正常，用户遇到的是**平台网关偶发返回的 HTML 拦截页**，与 prompt 体积、签名、数据都无关
+- **根因**（两处）：
+  1. `rawZhida` 一解析失败就 `throw`，且只截 body 前 200 字——**HTTP 状态码与 content-type 全丢**，
+     用户和开发者都无法判断是 403 还是 502
+  2. 只对 `429` 重试，网关页不重试；而网关页恰恰是最典型的瞬时可恢复故障
+- **动作**：
+  - `client.ts`：先读 body 再解析；非 JSON 时按 `5xx / 403 / 429 / 200-but-HTML` 判定为偶发，
+    短退避重试（1.5s → 2.7s → 4.9s，比 429 的 7s 起更短）；重试耗尽后抛错并带上
+    `HTTP 状态 + content-type + body 前 120 字`
+  - `401 / 400 + HTML` 不重试，立即抛（凭证/参数问题重试无意义）
+  - `errors.ts`：新增网关页规则并**排在 `structure` 之前**——错误串里含「JSON」二字，
+    否则会被判成「模型没按约定格式返回」，把网关故障说成模型问题
+- **验证证据**：
+  - `scripts/tests/zhida-gateway.test.ts` **6/6**：
+    `200+HTML（事故原型）重试后成功` / `503+HTML 重试后成功` /
+    `始终 503 时恰好 4 次请求且错误串含 HTTP 503 与 text/html` /
+    `网络层 ECONNRESET 也重试` / `401+HTML 不重试` / `分类为 server 而非 structure`
+  - `scripts/tests/multi-angle-search.test.ts` **7/7**（无回归）
+  - `tsc --noEmit` exit 0；`next build` exit 0（`BUILD_ID` 存在）
+- **测试 agent 第二轮抓到的缺口（已修）**：
+  1. `200 + HTML`（正是事故原型）**零覆盖**——把那一行删掉，原 3 条断言仍全绿
+  2. 网络层异常（超时/连接重置）完全不重试，而直答并发是 `pLimit(1)`，一次挂死会堵住后续所有调用
+  3. 新增测试没注册进 `package.json`
+  已补：`200+HTML`、`始终 503 恰好 4 次`、`ECONNRESET 重试` 三条断言；加 `AbortSignal.timeout(90s)`；
+  网络层异常走短退避重试；新增 `npm run test:zhida`
+- **耗额度**：3 次直答（2 次最小探测 + 1 次真实 prompt 复现），检索 0
+- **遗留**：
+  - 真实网关抖动无法在本地复现，重试是否足够只能靠线上观察
+  - `429 + HTML` 现在统一走 429 长退避（与 `429 + JSON` 一致），代价是极端情况下多等几秒
+  - 错误串里只保留 body 前 120 字，排障时想看更多需要临时打开日志
+  - `zhida` 的超时是 90s；若一次真挂满，用户侧最多等 90s × 4 次重试（实际很少触发）
+
 ---
 
 ## 执行顺序建议
