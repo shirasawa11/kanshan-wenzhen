@@ -1,6 +1,6 @@
 'use client';
 
-import { useRef, useState } from 'react';
+import { useRef, useState, useEffect } from 'react';
 import { SolutionCardView } from '@/components/SolutionCardView';
 import { ZhidaCompare } from '@/components/ZhidaCompare';
 import { ProfileCard } from '@/components/ProfileCard';
@@ -9,6 +9,7 @@ import { ClarifyPanel } from '@/components/ClarifyPanel';
 import { CANCELLED_NOTICE, classifyError, emptyResultNotice, type ClassifiedError } from '@/lib/errors';
 import type { SolutionCard } from '@/lib/schema/solution-card';
 import type { ClarifyItem } from '@/lib/clarify';
+import { buildRecord, saveRecord } from '@/lib/history';
 
 /**
  * ★ 这段文本必须与 cases/precomputed/manifest.json 里 case-001 的 userInput 逐字节一致。
@@ -56,6 +57,18 @@ export default function Home() {
   const [notice, setNotice] = useState<ClassifiedError | null>(null);
   const [rawError, setRawError] = useState<string | null>(null);
   const abortRef = useRef<AbortController | null>(null);
+
+  /** 当前登录用户的 uid（未登录为 null）。历史记录按它归属 */
+  const [meUid, setMeUid] = useState<string | null>(null);
+
+  useEffect(() => {
+    fetch('/api/me')
+      .then((r) => r.json())
+      .then((d: { authenticated: boolean; user?: { uid: string } }) => {
+        setMeUid(d.authenticated && d.user ? d.user.uid : null);
+      })
+      .catch(() => setMeUid(null));
+  }, []);
 
   const busy = stage === 'reading' || stage === 'running';
 
@@ -237,6 +250,11 @@ export default function Home() {
     const ac = new AbortController();
     abortRef.current = ac;
 
+    // 本次问诊的卡片累积在这里：done 事件需要完整卡片才能写历史，
+    // 而 setCards 是异步的，不能依赖它读当前值
+    const collected: SolutionCard[] = [];
+    let lastDomain: string | undefined;
+
     try {
       await postSSE(
         '/api/diagnose',
@@ -248,23 +266,44 @@ export default function Home() {
               if (e.profile?.missingCritical) {
                 setMissing(e.profile.missingCritical.map((m: any) => m.question));
               }
+              lastDomain = e.profile?.domain;
               break;
             case 'extract:start':
               setLogs((l) => [...l, '正在评估适用性与前提条件…']);
               break;
             case 'card':
+              collected.push(e.card);
               setCards((c) => [...c, e.card]);
               break;
             case 'error':
               setRawError(e.message ?? null);
               setNotice(classifyError(e.message));
               break;
-            case 'done':
+            case 'done': {
               // 官方第 7 条要求「空数据」也有真实提示，不能只显示 0 张卡
               if ((e.cardCount ?? 0) === 0) {
                 setNotice(emptyResultNotice(e.candidateCount ?? 0));
+                break;
               }
+              // 本机历史：数据不出浏览器，不消耗任何额度
+              const saved = saveRecord(
+                buildRecord({
+                  input,
+                  answers: payload,
+                  cards: collected,
+                  candidateCount: e.candidateCount ?? 0,
+                  domain: lastDomain,
+                  ownerUid: meUid,
+                }),
+              );
+              setLogs((l) => [
+                ...l,
+                saved.ok
+                  ? `已存入本机历史（${collected.length} 张卡）`
+                  : '本机历史保存失败：浏览器存储空间不足',
+              ]);
               break;
+            }
           }
         },
         ac.signal,
@@ -287,7 +326,12 @@ export default function Home() {
   return (
     <main className="mx-auto max-w-3xl px-5 py-10">
       <header className="mb-8">
-        <h1 className="text-2xl font-bold">看山问诊</h1>
+        <div className="flex flex-wrap items-baseline justify-between gap-2">
+          <h1 className="text-2xl font-bold">看山问诊</h1>
+          <a href="/history" className="text-sm text-slate-500 underline hover:text-slate-700">
+            问诊历史 →
+          </a>
+        </div>
         <p className="mt-1.5 text-sm text-slate-600">
           知乎上的答案不缺，缺的是——<strong className="text-slate-900">这个答案对我还成立吗</strong>
         </p>

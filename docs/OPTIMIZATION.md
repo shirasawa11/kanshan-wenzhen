@@ -416,6 +416,33 @@
   - 错误串里只保留 body 前 120 字，排障时想看更多需要临时打开日志
   - `zhida` 的超时是 90s；若一次真挂满，用户侧最多等 90s × 4 次重试（实际很少触发）
 
+### O31 ✅ 一期：知乎登录 + 本机问诊历史
+
+- **需求**：用户希望 ① 用知乎账号登录；② 每人问答记录可保存；③ 能回看历史
+- **硬约束**：部署目标是 AIWorks，官方定位「前端 + Node 后端全栈，**不含数据库写入**」（PLAN §2.6）。
+  因此一期采用**浏览器 localStorage**，零服务端存储、不动部署
+- **动作**：
+  - `src/lib/history.ts`：zod 校验的存取层，上限 100 条、超限淘汰最旧、单条坏数据不连累整体、
+    写满时砍半重试、按 `ownerUid` 归属
+  - `src/lib/zhihu/identity.ts`：`openapi.zhihu.com/user` + **uid 无损解析**（int64 超 JS 安全整数，
+    正则提取，全程不进 Number）
+  - `src/app/api/me/route.ts`：登录态（未登录/过期都返回 200，不当作故障）
+  - `src/app/api/auth/logout/route.ts`：退出只清 cookie，不动本机记录
+  - `src/app/api/auth/callback/route.ts`：补 state 校验（此前只下发从不校验）
+  - `src/app/history/page.tsx`：列表 + 展开详情（直接渲染已存卡片）+ 删除 + 清空
+  - `src/app/page.tsx`：问诊成功后写入历史；顶栏加「问诊历史」入口
+- **验证证据**：
+  - `scripts/tests/history.test.ts` **8/8**：读回 / 超限淘汰 / 坏数据容错 / 砍半重试 / 写满报 quota /
+    按 uid 过滤 / 删除与清空 / uid 无损（`2^53+1` 走 `JSON.parse` 会变成 `9007199254740992`）
+  - `tsc --noEmit` exit 0；`next build` exit 0（新增 `/history` 5.37 kB、`/api/me`、`/api/auth/logout`）
+  - 路由实测：`/` 200、`/history` 200、`/api/me` → `{"authenticated":false,"oauthAvailable":false}`
+- **耗额度**：0 次直答、0 次检索（历史是读本地，打开历史不重算）
+- **遗留（关键）**：
+  - **登录无法端到端验证**：缺 `ZHIHU_OAUTH_APP_ID` / `APP_KEY`，只验证到「未配置时优雅降级」
+  - OAuth token 仅 1 小时且官方无 refresh_token → 用户每小时要重新登录，需要更友好的过期提示
+  - 平台若不回传 `state`，CSRF 校验只能降级为日志告警
+  - localStorage 约 5 MB、换设备即丢；文案已如实写「本机」，不允许出现「云端同步」
+
 ---
 
 ## 执行顺序建议
