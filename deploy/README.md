@@ -47,7 +47,9 @@ bash /root/bootstrap.sh
 
 ## 3. 上传代码（在你本机）
 
-代码不在 GitHub 上，用打包上传。本目录的 `upload.ps1` 会：
+代码已在**私有** GitHub 仓库，服务器可以直接 `git clone`（需在该机器上配 deploy key）：
+`sudo -u kanshan git clone <仓库地址> /srv/kanshan`。
+不想在服务器配密钥，就用打包上传——本目录的 `upload.ps1` 会：
 
 1. 打一个 `kanshan.tar.gz`（排除 `node_modules` / `.next` / `.cache` / `.env.local`）
 2. `scp` 到服务器 `/srv/kanshan`

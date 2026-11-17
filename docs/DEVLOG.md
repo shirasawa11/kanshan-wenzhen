@@ -1079,3 +1079,62 @@
 
 **新增测试** `scripts/tests/auth-state.test.ts`（3/3）：state 四分支判定、302 多 Set-Cookie、
 `authorizeUrl` 必须带 state。四套测试合计 **27/27**（history 11 + search 7 + zhida 6 + auth 3）。
+
+---
+
+## 会话 14 · 私有仓库 + CloudBase 云托管通道
+
+### 起因
+
+用户追问两件事：把仓库推到私有 GitHub；官方推荐的 CloudBase 一站式部署怎么操作。
+
+### 决策：CloudBase 三条路只有一条能用
+
+| 方式 | 判定 | 理由 |
+| :-- | :-- | :-- |
+| 静态网站托管 | 否 | 必须 `output:'export'`，`/api/*` 消失，且 `ZHIHU_ACCESS_SECRET` 会被打进浏览器包 |
+| 云函数 SCF | 否 | 每路由拆一个函数，4 条 SSE 流 + 共享 pipeline 会散架 |
+| 云托管（容器） | 是 | 官方迁移指南写明「支持长连接（SSE/WebSocket）、无超时限制」 |
+
+问诊端到端 60~120 秒，超时限制直接决定方案能不能用。
+
+### 改动
+
+| 文件 | 改什么 |
+| :-- | :-- |
+| `.gitignore` | 放行 `cases/precomputed/*.json`（20 缓存 + manifest，约 555 KB）→ 服务器 `git clone` 就能离线演示 |
+| `next.config.mjs` | 加 `output: 'standalone'`（`next start` 仍可用，两条部署路径共用一份配置） |
+| `Dockerfile` | 三段构建：deps → builder → runner，非 root 用户，显式 `COPY cases` |
+| `.dockerignore` | 排除 `.env.local` / `node_modules` / `.next` → **密钥不进镜像层** |
+| `deploy/cloudbase.md` | 云托管五步 + 与云主机对照表 + 6 条坑 |
+| `deploy/README.md` | §3 补 `git clone` 路径 |
+| `AGENTS.md` | 缓存已入库；standalone 产物追踪跟不到运行时 fs 读取 |
+
+### 关键发现：standalone 的 `cases` 到底带不带
+
+预判是"产物追踪只跟 `import`，运行时 `fs` 读到的 `cases/precomputed` 不会进镜像"，所以 Dockerfile 写了显式
+`COPY cases`。**实测 `.next/standalone/cases/precomputed` 里 21 个文件都在**——但这属于实现细节，
+不能当契约。显式 COPY 保留（幂等，且不依赖 Next 版本行为）。
+
+### 验证证据
+
+| 检查 | 命令 | 结果 |
+| :-- | :-- | :-- |
+| 类型 | `tsc --noEmit` | exit 0 |
+| 构建 | `next build` | exit 0，12 页，产出 `.next/standalone/server.js`（88.9 MB） |
+| 四套测试 | `tsx scripts/tests/*.test.ts` | **27/27** |
+| 镜像布局 | 照 Dockerfile 拷 standalone + static + cases 到临时目录，`node server.js` 起服务 | `/` 200（6.5 KB，含「问诊」「看山」「.css」）、`/history` 200、`/api/me` 200 `{"authenticated":false,"oauthAvailable":false}` |
+| **L3 在镜像布局里命中** | 同一进程 POST `/api/diagnose`，secret 故意设为无效值 | **108 ms，12 个 SSE 事件，3 张卡 / 120 候选，无 error** |
+
+最后一条是这轮最关键的证据：故意用无效 secret，一旦缓存未命中就会立刻鉴权失败而不是偷偷花掉
+2 次直答 + 14 条检索。108 ms + 出卡 = 命中，且证明 `process.cwd()` 指向的 `cases/` 在容器布局里是对的。
+
+### 额度
+
+直答 **0** 次、检索 **0** 条（全部离线验证）。
+
+### 下一步
+
+1. 推到私有 GitHub 仓库（凭据在本机 Credential Manager，用户需先建空仓库）
+2. 部署路径二选一：云主机（已备脚本）或云托管（已备 Dockerfile）
+3. OAuth 凭据到手后补登录联调

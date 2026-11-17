@@ -81,5 +81,7 @@
 - 脚本里读不到 `.env.local` → `node --env-file=.env.local node_modules\tsx\dist\cli.mjs <script>`
 - `tsx` 跑含顶层 await 的脚本会报 CJS 错误 → 包进 `async function main()`
 - PowerShell `Get-Content` 读 UTF-8 中文会乱码 → 校验 JSON 用 `node -e "JSON.parse(...)"`，不要用 `ConvertFrom-Json` 直接吃 `Get-Content` 结果
-- `cases/precomputed/*.json` 被 `.gitignore` 排除，**只有 manifest 进仓库** → 部署时必须单独传缓存文件，否则 Demo 退化为真实调用
+- `cases/precomputed/*.json` **已入库**（20 个缓存 + manifest，约 555 KB），目的是让服务器 `git clone` 后就能离线演示。
+  改 prompt / 权重后必须重跑 `npm run precompute` 并一起提交，否则镜像和仓库里带的是旧缓存
+- `output: 'standalone'` 的产物追踪只跟 `import`，**跟不到** `src/lib/cache.ts` 里 `process.cwd()/cases/precomputed` 的运行时读取 → 镜像里必须显式 `COPY cases`，漏了 L3 全落空
 - 改动 `src/lib/prompts/**` 会让全部 L3 缓存失效

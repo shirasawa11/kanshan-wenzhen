@@ -1,0 +1,32 @@
+# 构建上下文瘦身 + 防止密钥进镜像
+# 注意：.env.local 必须排除。Dockerfile 里写了"构建期不需要密钥"，
+# 一旦 .env.local 被 COPY 进去，它会永久留在镜像层里（私有仓库也一样）。
+
+# 依赖与构建产物（镜像内重新装、重新构建）
+node_modules
+.next
+out
+dist
+.cache
+*.tsbuildinfo
+
+# 密钥
+.env
+.env.local
+.env.*.local
+
+# 版本库与工具产物
+.git
+.gitignore
+.box-agent
+.box-agent-scratch
+.playwright-mcp
+
+# 与运行时无关的目录（省上下文、省构建时间）
+docs
+fixtures
+deploy
+README.md
+AGENTS.md
+qa-*.png
+*.log

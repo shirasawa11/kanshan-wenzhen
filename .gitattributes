@@ -1,0 +1,15 @@
+# 容器与 Linux 脚本必须是 LF。
+# 起因：本机 core.autocrlf=true，工作区检出的 *.sh 会变成 CRLF，
+# 而 deploy/upload.ps1 打包的是**工作区**而不是 blob，于是传到服务器上的
+# bootstrap.sh 带着 \r，bash 直接报 $'\r': command not found。
+# 仓库里存 LF 不够，工作区也必须是 LF —— 所以要显式声明。
+*.sh          text eol=lf
+Dockerfile    text eol=lf
+.dockerignore text eol=lf
+deploy/*.service text eol=lf
+
+# Windows 脚本保持 CRLF
+*.ps1         text eol=crlf
+
+# 二进制
+*.png         binary

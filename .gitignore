@@ -15,10 +15,10 @@ build/
 *.tsbuildinfo
 .eslintcache
 
-# ---- Demo 预计算结果（5MB+，由 npm run precompute 生成）----
-# manifest.json 保留在版本库中作为凭证，缓存体不入库
-cases/precomputed/*.json
-!cases/precomputed/manifest.json
+# ---- Demo 预计算结果（由 npm run precompute 生成）----
+# 入库。理由：仓库要能被服务器 git clone 后直接离线演示，
+# 缓存体只有 20 个文件 / 约 555 KB，比"漏传导致 Demo 退化为真实调用"便宜得多。
+# ⚠️ 改动 src/lib/prompts/** 或评分权重后缓存全部失效，必须重跑 precompute 再提交。
 
 # ---- 运行时与日志 ----
 *.log
