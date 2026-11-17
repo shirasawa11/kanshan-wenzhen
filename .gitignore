@@ -20,6 +20,9 @@ build/
 # 缓存体只有 20 个文件 / 约 555 KB，比"漏传导致 Demo 退化为真实调用"便宜得多。
 # ⚠️ 改动 src/lib/prompts/** 或评分权重后缓存全部失效，必须重跑 precompute 再提交。
 
+# ---- 部署包产物（由 deploy/make-package.ps1 生成，上传用，不入库）----
+kanshan-aiworks.zip
+
 # ---- 运行时与日志 ----
 *.log
 npm-debug.log*

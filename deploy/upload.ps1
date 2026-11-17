@@ -1,4 +1,4 @@
-<#
+﻿<#
 .SYNOPSIS
   Package this project and upload it to a cloud server.
 
