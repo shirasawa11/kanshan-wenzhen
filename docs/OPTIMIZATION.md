@@ -276,6 +276,20 @@
 - **遗留**：`versions` / `hardware` / `prerequisites` 目前**只参与"信息是否足够"计数，不参与冲突判定**。所以补「RTX 4090」不会改变任何判定结果，只有补平台/构建工具才会。这个不对称要在 UI 上说明，否则用户以为补了没用
 - **耗额度**：0（A/B 各 2 次直答用于发现与验证，见 `docs/DEVLOG.md` 会话 6 续）
 
+### O26 ✅ 用户不知道该写环境，判定只能停在 unknown
+
+- **证据**（2026-11-17 实测）：Docker/Ollama 问题不写系统时，`platform: null` → 4 张卡全 `unknown`，理由统一是「此方案限定 Linux，但你未说明所用平台」；仅补一句「系统是 Ubuntu 22.04」→ 4 张全 `fits`
+- **根因**：`buildDeconstructPrompt` 的「只抽取用户明确说出的信息，严禁推断」是对的，但它把补全责任转移给了不知道要写的用户
+- **动作**：
+  - 新增 `src/components/BackgroundPanel.tsx`（平台/运行时/工具链 chips + 其他 + 版本自由输入，存 `localStorage`）
+  - `user-profile.ts` 新增 `BackgroundSchema` 与 `InferredProfileSchema`（后者顺带消掉 O19 的 `as any`）
+  - `pipeline.ts` 把环境补全拆成两层：`applyInferredProfile` → `applyDeclaredBackground`，优先级 **chips > 文本 > 画像**，并按维度过滤 `missingCritical`
+  - 结果页「还需要确认」增加「再问一次，带上背景」；未选背景时该按钮改为滚动并高亮面板，避免空点重跑
+- **验证证据**（4 组端到端，真实接口）：无背景回归 0.4 s / 4 卡 / 缓存命中；演示案例 + Linux 6.9 s / 4 `fits`；Docker + Linux 8.0 s / 4 `fits`（改动前 `unknown`×4）；非法 `background` 返回 200 并按无背景降级（`platform: null`，`unknown`×4）。`tsc` exit 0；`next build` exit 0，首页 8.31 → 9.55 kB
+- **成本结论**：只改背景重跑 = **1 次直答**（解构与检索全部命中缓存）
+- **耗额度**：3 次直答（测试用），检索 0
+- **遗留**：`versions` / `hardware` 仍不参与冲突判定（见 O25 遗留）；演示截图因首屏布局变化需重拍
+
 ---
 
 ## 执行顺序建议
@@ -289,6 +303,7 @@
 第 5 步（2 小时，需谨慎）    O16 O17 O18 O19     ← 单测先写，再拆文件
 第 6 步（视觉）              O13 O22             ← 权重仅 10%，放最后
 第 7 步（演示保障，已做）     O24 示例文本对齐缓存 ← ✅ 已完成
+第 8 步（产品能力，已做）     O26 背景面板        ← ✅ 已完成
 ```
 
 **全程耗直答额度：0 次。** 以上没有一项需要重跑 `precompute`。

@@ -5,6 +5,7 @@ import { SolutionCardView } from '@/components/SolutionCardView';
 import { ZhidaCompare } from '@/components/ZhidaCompare';
 import { ProfileCard } from '@/components/ProfileCard';
 import { StateNotice } from '@/components/StateNotice';
+import { BackgroundPanel, EMPTY_BACKGROUND, draftToBackground, type BackgroundDraft } from '@/components/BackgroundPanel';
 import { CANCELLED_NOTICE, classifyError, emptyResultNotice, type ClassifiedError } from '@/lib/errors';
 import type { SolutionCard } from '@/lib/schema/solution-card';
 
@@ -33,6 +34,13 @@ export default function Home() {
   const [zhidaLoading, setZhidaLoading] = useState(false);
   // OAuth 画像推断结果，用于补全用户未声明的环境条件
   const [inferred, setInferred] = useState<{ platform: string | null; domain: string | null } | null>(null);
+  /**
+   * 用户显式声明的技术背景（chips 面板）。
+   * 与 inferred 严格区分：这个是「用户自己说的」，上面那个是「系统猜的」。
+   */
+  const [background, setBackground] = useState<BackgroundDraft>(EMPTY_BACKGROUND);
+  const [bgHighlight, setBgHighlight] = useState(false);
+  const bgPanelRef = useRef<HTMLDivElement | null>(null);
   // 统一的状态提示：错误 / 额度 / 限流 / 空结果 / 已取消
   const [notice, setNotice] = useState<ClassifiedError | null>(null);
   const [rawError, setRawError] = useState<string | null>(null);
@@ -81,7 +89,7 @@ export default function Home() {
       const res = await fetch('/api/diagnose', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ input, inferred }),
+        body: JSON.stringify({ input, inferred, background: draftToBackground(background) }),
         signal: ac.signal,
       });
 
@@ -194,6 +202,10 @@ export default function Home() {
         className="w-full resize-y rounded-xl border border-slate-300 bg-white p-4 text-sm outline-none focus:border-slate-500"
       />
 
+      <div ref={bgPanelRef}>
+        <BackgroundPanel draft={background} onChange={setBackground} highlight={bgHighlight} />
+      </div>
+
       <div className="mt-3 flex flex-wrap items-center gap-3">
         <button
           onClick={run}
@@ -264,6 +276,28 @@ export default function Home() {
           <p className="mt-2 text-xs text-amber-700">
             这些条件会直接影响哪个方案对你有效，补充后结果会更准。
           </p>
+          {/*
+            两个分支，刻意合并成一个按钮：
+              已选背景 → 直接带着背景重跑（只多花 1 次直答，解构与检索都走缓存）
+              没选背景 → 滚回背景面板并高亮，让他先选
+            否则用户在什么都没选时点它，只会得到一模一样的结果。
+          */}
+          <button
+            type="button"
+            disabled={running}
+            onClick={() => {
+              if (draftToBackground(background)) {
+                void run();
+                return;
+              }
+              bgPanelRef.current?.scrollIntoView({ behavior: 'smooth', block: 'center' });
+              setBgHighlight(true);
+              window.setTimeout(() => setBgHighlight(false), 1800);
+            }}
+            className="mt-2 rounded-lg border border-amber-400 bg-white px-3 py-1.5 text-xs font-medium text-amber-900 hover:bg-amber-100 disabled:opacity-40"
+          >
+            再问一次，带上背景
+          </button>
         </div>
       )}
 

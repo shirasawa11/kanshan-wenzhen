@@ -1,5 +1,6 @@
 import { NextRequest } from 'next/server';
 import { diagnose, type ProgressEvent } from '@/lib/pipeline';
+import { BackgroundSchema, InferredProfileSchema } from '@/lib/schema/user-profile';
 
 export const runtime = 'nodejs';
 export const maxDuration = 300;
@@ -14,16 +15,27 @@ export const maxDuration = 300;
  *   让用户看到系统在做什么，本身就是产品价值的可视化。
  */
 export async function POST(req: NextRequest) {
-  const { input, inferred } = (await req.json()) as {
+  const body = (await req.json()) as {
     input?: string;
-    inferred?: { platform?: string | null; domain?: string | null };
+    inferred?: unknown;
+    background?: unknown;
   };
+  const input = body.input;
   if (!input?.trim()) {
     return new Response(JSON.stringify({ error: '请描述你遇到的问题' }), {
       status: 400,
       headers: { 'Content-Type': 'application/json' },
     });
   }
+
+  /**
+   * 入参校验走 zod，且**非法即降级**而不是 4xx。
+   *
+   * 理由：背景面板是可选增强，格式不对最多是"没帮上忙"，
+   * 不该让用户连问题都问不了。
+   */
+  const inferredParsed = InferredProfileSchema.safeParse(body.inferred);
+  const backgroundParsed = BackgroundSchema.safeParse(body.background);
 
   const encoder = new TextEncoder();
   const stream = new ReadableStream({
@@ -34,7 +46,8 @@ export async function POST(req: NextRequest) {
       try {
         const res = await diagnose(input, {
           onProgress: send,
-          inferred: inferred as any,
+          inferred: inferredParsed.success ? inferredParsed.data : undefined,
+          background: backgroundParsed.success ? backgroundParsed.data : undefined,
         });
         send({ type: 'done', cardCount: res.cards.length, candidateCount: res.candidateCount });
       } catch (err: any) {

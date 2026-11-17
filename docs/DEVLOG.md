@@ -547,3 +547,66 @@
 1. 在输入框旁加一行"写清系统/版本/运行时，判定会准很多"的提示（零额度、纯前端）
 2. 用户在浏览器里点一遍
 3. 部署 AiWorks
+
+---
+
+## 2026-11-17 · 会话 7：实现背景面板（O26）
+
+**目标**：让用户不必在描述里"碰运气式"地补环境，而是直接点选；并且允许先看结果、再补背景、再跑一次。
+
+**结论**：已实现并验证。设计与实现一致（`docs/specs/2026-11-17-background-panel-design.md`）。核心目标达成：Docker/Ollama 那个此前 4 张卡全 `unknown` 的问题，加上「平台 = Linux」后变成 4 张全 `fits`。
+
+### 改动
+
+| 文件 | 动作 |
+| :-- | :-- |
+| `src/components/BackgroundPanel.tsx` | **新增**。三组 chips（平台/运行时/工具链）+「其他」自由输入 + 版本一行；`localStorage` 持久化；空值不假装已声明 |
+| `src/lib/schema/user-profile.ts` | 新增 `BackgroundSchema`、`InferredProfileSchema` |
+| `src/lib/pipeline.ts` | 环境补全拆成 `applyInferredProfile` + `applyDeclaredBackground`；优先级 chips > 文本 > 画像；`missingCritical` 按维度过滤 |
+| `src/app/api/diagnose/route.ts` | 接收 `background`，用 zod 校验且**非法即降级**（不回 4xx）；顺带去掉 `inferred as any`（O19） |
+| `src/app/page.tsx` | 接入面板；结果页加「再问一次，带上背景」（未选背景时改为滚动+高亮面板） |
+| `docs/PLAN.md §5.4.1` | 新增「声明式技术背景」一节，含三层优先级与成本结论 |
+| `docs/OPTIMIZATION.md` | 新增 O26（✅） |
+
+### 验证
+
+| # | 检查项 | 方法 | 结果 |
+| --: | :-- | :-- | :-- |
+| 1 | 无背景回归 | 演示案例 POST | ✅ 0.4 s，4 卡，4 `fits`，缓存命中 |
+| 2 | 演示案例 + 平台=Linux | 同上加 `background` | ✅ 6.9 s，4 卡，`merged platform: "Linux"` |
+| 3 | **Docker 问题 + 平台=Linux** | 改动前 4×`unknown` | ✅ 8.0 s，4 卡，**4 `fits`** |
+| 4 | 非法 `background` | `{platform:12345, runtime:{}, versions:"nope"}` | ✅ HTTP 200，按无背景降级（`platform:null`，4 `unknown`） |
+| 5 | `missingCritical` 维度过滤 | 对比 #3 与 #4 | ✅ #3 少了「宿主机操作系统及发行版版本」这一条 |
+| 6 | 类型检查 | `tsc --noEmit` | ✅ exit 0 |
+| 7 | 生产构建 | `next build` | ✅ exit 0；首页 8.31 → **9.55 kB**，First Load JS 103 → 112 kB |
+| 8 | 页面渲染 | GET `/` 并检索文案 | ✅ 200，含「技术背景/运行时/工具链/Maven」 |
+
+> 「再问一次，带上背景」按钮未出现在初始 HTML 属预期：它挂在 `missing.length > 0` 的客户端状态里，只有跑完一次问诊才会渲染。
+
+### 耗额度
+
+| 接口 | 本次 | 说明 |
+| :-- | --: | :-- |
+| 直答 | **3 次** | 测试 2/3/4 各触发一次抽取（profile 变了，缓存必然 miss） |
+| 检索 | **0 次** | 解构与检索全部命中缓存 |
+
+> 配额接口仍有延迟：测试前后 `zhida_openai` 都显示 9。记账以调用次数为准。
+
+### 决策
+
+1. **不要让 `background` 走 `inferred` 同一个字段。** 一个是声明、一个是推断，混在一起就等于把"我猜的"和"我说的"写成同一件事——而这正是 `premise.stated` 要防的。
+2. **非法 `background` 降级而不报错。** 背景是可选增强，格式不对最多是没帮上忙，不该让用户连问题都问不了。
+3. **未选背景时「再问一次」不执行，改写为滚动+高亮面板。** 否则用户点它只会得到一模一样的结果，还会多花一次直答，等于按钮骗人。
+4. **版本字段用一行自由输入，不做 chips。** 版本号形态太散（`1.0.0-beta5`、`Python 3.10+`、`v14.2`），做成选项必然选不中。
+
+### 遗留
+
+- **演示截图需重拍**：面板默认展开把「开始问诊」按钮下移，`docs/assets/preview-1/2/3` 三张图布局已过时。
+- **版本/显卡仍不参与冲突判定**（O25 遗留），面板里填了只会影响 `unknown → fits`，不会产生 `conflicts`。
+- 浏览器级交互仍未人眼验证：`localStorage` 回填、「其他」输入框聚焦、高亮动画只做了代码层检查。
+
+### 下一步
+
+1. 用户在浏览器里实际点一遍，重点看：chips 选中态、「其他」输入、刷新后回填、结果页重跑
+2. 重拍三张演示截图
+3. 部署 AiWorks

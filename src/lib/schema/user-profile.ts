@@ -56,6 +56,43 @@ export const UserProfileSchema = z.object({
 });
 export type UserProfile = z.infer<typeof UserProfileSchema>;
 
+/**
+ * 用户显式声明的技术背景（前端 chips 面板，2026-11-17）
+ *
+ * ★ 与 `inferred`（OAuth 画像推断）严格区分：
+ *   本对象是**用户自己选的**，属于声明；inferred 是系统猜的，属于推断。
+ *   两者混传会让 premise.stated 那套「推断不能冒充声明」的原则失效。
+ *
+ * 未选中的键由前端直接不传，这里用 null 兜底，
+ * 并在 pipeline 合并时以「null 表示未声明」参与优先级判断。
+ */
+const blankToNull = (v: unknown) => (typeof v === 'string' && v.trim() === '' ? null : v);
+const declaredText = z.preprocess(blankToNull, z.string().trim().min(1).nullable()).default(null);
+
+export const BackgroundSchema = z.object({
+  /** Windows / macOS / Linux / 其他（自由输入） */
+  platform: declaredText,
+  /** 本地 / Docker / 云服务器 / 其他 */
+  runtime: declaredText,
+  /** Maven / Gradle / npm / pip / 其他 */
+  buildTool: declaredText,
+  /** 版本与具体技术栈，如 ["langchain4j 1.0.0-beta5"] */
+  versions: z.array(z.string().trim().min(1)).max(8).default([]),
+});
+export type Background = z.infer<typeof BackgroundSchema>;
+
+/**
+ * 知乎画像推断出来的环境补全（前端 → API 的入参校验）
+ *
+ * 此前 route 里写的是 `inferred as any`，等于把类型检查关掉了。
+ * 定义这个 schema 后两端共用同一份契约，O19 的类型谎言随之消失。
+ */
+export const InferredProfileSchema = z.object({
+  platform: z.string().nullable().optional(),
+  domain: DomainSchema.nullable().optional(),
+});
+export type InferredProfile = z.infer<typeof InferredProfileSchema>;
+
 /** 阶段一的完整输出：画像 + 多角度检索词 */
 export const DeconstructResultSchema = z.object({
   profile: UserProfileSchema,

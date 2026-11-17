@@ -784,6 +784,35 @@ score = w_1 \cdot sig + w_2 \cdot align + w_3 \cdot fresh + w_4 \cdot match_{sym
 > 没有它，大量方案只能停在 `unknown`；有了它，才能真正判断「这个方案对我是否成立」。
 > 这也是本功能从「数据展示」升级为「解决问题」的分界线。
 
+#### 5.4.1 声明式技术背景（背景面板，2026-11-17）
+
+画像推断解决的是"系统猜"，但它只覆盖 `platform` 与 `domain` 两个维度，
+且需要用户先授权、置信度还要 ≥0.3。真正的高频场景是：
+**用户连"该写环境"都不知道**。
+
+`buildDeconstructPrompt` 的规则是「只提取用户明确说出的信息，严禁推断」——
+这条规则正确，但把成本转移给了用户。实测（2026-11-17）：
+
+| 输入 | `platform` | 判定 |
+| :-- | :-- | :-- |
+| Docker/Ollama 问题，未提系统 | `null` | 4 张卡全 `unknown`，理由统一是「此方案限定 Linux，但你未说明所用平台」 |
+| 同上 +「系统是 Ubuntu 22.04」 | `Ubuntu 22.04` | 4 张卡全 `fits` |
+
+所以新增一层**声明**，与两层已有来源构成完整优先级：
+
+```
+用户 chips 声明（background） > 描述文本抽取（deconstruct） > 知乎画像推断（inferred）
+```
+
+- 控件：`src/components/BackgroundPanel.tsx`，固定清单 + 其他，平台/运行时/工具链/版本四组
+- 契约：`BackgroundSchema`（`src/lib/schema/user-profile.ts`），与 `InferredProfileSchema` 分开传
+- 交互：默认展开、可全部留空（"可选"即跳过）；结果页「还需要确认」处提供「再问一次，带上背景」
+- 持久化：仅存 `localStorage`，不入库、不做身份关联
+- 设计文档：`docs/specs/2026-11-17-background-panel-design.md`
+
+**成本结论**：只改背景重跑 = **1 次直答**。解构的缓存键只含问题文本、检索的键只含 query，
+两者必然命中；只有最后一步抽取因 `profile` 变化而重算。
+
 ### 5.5 ★ 应对直答限流的架构设计（基于 §3.6 实测）
 
 直答实测约**每窗口 3 次调用**，这否决了"每个环节各调一次 LLM"的朴素设计。必须按以下原则重构管线：

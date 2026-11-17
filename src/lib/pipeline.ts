@@ -5,6 +5,7 @@ import { buildDeconstructPrompt } from './prompts/deconstruct';
 import { buildExtractPrompt, toEvidenceInput } from './prompts/extract';
 import {
   DeconstructResultSchema,
+  type Background,
   type DeconstructResult,
   type UserProfile,
   type Domain,
@@ -56,6 +57,14 @@ export interface DiagnoseOptions {
     platform?: string | null;
     domain?: Domain | null;
   };
+  /**
+   * 用户在背景面板里**显式选择**的环境条件（2026-11-17）。
+   *
+   * 优先级高于文本抽取与画像推断：
+   *   chips（声明） > 描述文本（声明） > OAuth 画像（推断）
+   * 点选比随口的描述更接近真实意图，而推断永远只能兜底。
+   */
+  background?: Background;
   onProgress?: (e: ProgressEvent) => void;
 }
 
@@ -275,40 +284,95 @@ export function assessStaleness(editTime: number, domain: string): SolutionCard[
 }
 
 // ============================================================
+// 环境补全：推断 vs 声明
+// ============================================================
+
+/**
+ * 第一层：OAuth 画像推断（§5.4）
+ *
+ * ★ 只填用户没说的字段。用户明确声明的信息优先级永远更高——
+ *   推断不能冒充声明，这与 premise.stated 是同一套原则。
+ */
+function applyInferredProfile(raw: UserProfile, inferred?: DiagnoseOptions['inferred']): UserProfile {
+  if (!inferred) return raw;
+  return {
+    ...raw,
+    environment: {
+      ...raw.environment,
+      platform: raw.environment.platform ?? inferred.platform ?? null,
+    },
+    domain: raw.domain === 'other' && inferred.domain ? inferred.domain : raw.domain,
+    // 被画像补全的字段从 missingCritical 中移除，避免重复追问
+    missingCritical: raw.missingCritical.filter((m) => {
+      if (inferred.platform && /平台|操作系统|系统/.test(m)) return false;
+      return true;
+    }),
+  };
+}
+
+/**
+ * 第二层：背景面板的显式声明。
+ *
+ * 与画像的差别只有一点，但很关键：这是**用户自己选的**。
+ * 所以它能覆盖文本抽取的结果，也能把对应的「还需要确认」提示抹掉。
+ */
+const BACKGROUND_FIELD_PATTERNS: Array<{ field: keyof Background; test: RegExp }> = [
+  { field: 'platform', test: /平台|操作系统|系统|发行版/ },
+  { field: 'runtime', test: /运行时|容器|Docker|部署方式|部署形态/ },
+  { field: 'buildTool', test: /构建工具|包管理|Maven|Gradle|npm|pip/ },
+  { field: 'versions', test: /版本/ },
+];
+
+function applyDeclaredBackground(profile: UserProfile, bg?: Background): UserProfile {
+  if (!bg) return profile;
+
+  const declared = new Set<keyof Background>();
+  if (bg.platform) declared.add('platform');
+  if (bg.runtime) declared.add('runtime');
+  if (bg.buildTool) declared.add('buildTool');
+  if (bg.versions.length) declared.add('versions');
+  if (declared.size === 0) return profile;
+
+  return {
+    ...profile,
+    environment: {
+      ...profile.environment,
+      platform: bg.platform ?? profile.environment.platform,
+      runtime: bg.runtime ?? profile.environment.runtime,
+      buildTool: bg.buildTool ?? profile.environment.buildTool,
+      versions: bg.versions.length ? bg.versions : profile.environment.versions,
+    },
+    missingCritical: profile.missingCritical.filter(
+      (m) => !BACKGROUND_FIELD_PATTERNS.some(({ field, test }) => declared.has(field) && test.test(m)),
+    ),
+  };
+}
+
+// ============================================================
 // 主流程
 // ============================================================
 export async function diagnose(
   userInput: string,
   opts: DiagnoseOptions = {},
 ): Promise<DiagnoseResult> {
-  const { topK = 18, onProgress = () => {}, inferred } = opts;
+  const { topK = 18, onProgress = () => {}, inferred, background } = opts;
 
   // ---- 阶段一：解构 ----
   onProgress({ type: 'deconstruct:start' });
   const { profile: rawProfile, queries } = await deconstruct(userInput);
 
   /**
-   * 应用 OAuth 画像补全（§5.4）。
+   * 环境补全分两层，顺序不能反。
    *
-   * ★ 只填用户没说的字段。用户明确声明的信息优先级永远更高——
-   *   推断不能冒充声明，这与 premise.stated 是同一套原则。
+   * 1. OAuth 画像推断（§5.4）—— 只填用户没说的字段，属于「猜」
+   * 2. 背景面板声明 —— 用户亲手选的，属于「说」，优先级更高
+   *
+   * 先推断后声明，声明才能覆盖推断；反过来会让画像压过用户的选择。
    */
-  const profile: UserProfile = inferred
-    ? {
-        ...rawProfile,
-        environment: {
-          ...rawProfile.environment,
-          platform: rawProfile.environment.platform ?? inferred.platform ?? null,
-        },
-        domain:
-          rawProfile.domain === 'other' && inferred.domain ? inferred.domain : rawProfile.domain,
-        // 被画像补全的字段从 missingCritical 中移除，避免重复追问
-        missingCritical: rawProfile.missingCritical.filter((m) => {
-          if (inferred.platform && /平台|操作系统|系统/.test(m)) return false;
-          return true;
-        }),
-      }
-    : rawProfile;
+  const profile: UserProfile = applyDeclaredBackground(
+    applyInferredProfile(rawProfile, inferred),
+    background,
+  );
 
   onProgress({ type: 'deconstruct:done', profile, queries });
 
