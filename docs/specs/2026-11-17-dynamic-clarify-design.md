@@ -71,17 +71,23 @@
 
 ## 5. 选项规则（`src/lib/clarify.ts`）
 
-顺序有意义：「是否已安装 X」这类是非题必须排在泛化关键词之前，否则会被吃掉。
+顺序有意义，而且踩过坑：具体维度词必须优先，泛化的「是否」只能兜底。
 
 | 优先级 | 匹配 | 选项 |
 | --: | :-- | :-- |
-| 1 | `是否 / 有没有 / 是不是` | 是 / 否 |
+| 1 | `构建工具 / 包管理 / 依赖声明 / 依赖管理` | Maven / Gradle / npm / pip |
 | 2 | `操作系统 / 发行版 / 系统版本 / 平台` | Windows / macOS / Linux |
 | 3 | `运行时 / 部署方式 / 部署形态 / 跑在哪里` | 本地 / Docker / 云服务器 |
-| 4 | `构建工具 / 包管理 / 依赖声明 / 依赖管理` | Maven / Gradle / npm / pip |
-| 5 | `显卡 / GPU / 显存 / 硬件` | NVIDIA / AMD / Intel |
-| 6 | `模型` | GPT-4o / Claude / DeepSeek / Qwen |
+| 4 | `显卡 / GPU / 显存 / 硬件` | NVIDIA / AMD / Intel |
+| 5 | `模型` | GPT-4o / Claude / DeepSeek / Qwen |
+| 6 | `是否 / 有没有 / 是不是` | 是 / 否 |
 | — | 都不匹配 | 自由输入（如「驱动版本」「容器内具体表现」） |
+
+> **⚠️ 曾经的 bug（2026-11-17）**：初版把「是否」放在第 1 位。演示案例里的
+> 「构建工具及依赖声明方式（Maven/Gradle、**是否**用 BOM 或统一版本变量）」
+> 因此只给了「是 / 否 / 不确定」。用户按字面理解选「是」（本意是"我用 Maven"），
+> 系统把「是」当成构建工具名写进环境，判出
+> **「你使用 是，此方案基于 Maven」**。修复：规则重排 + 写入前做值域校验（见 §7.1）。
 
 所有选项组末尾统一补「不确定」。最多问 5 条，再多就从"问诊"变成"审问"了。
 
@@ -108,6 +114,25 @@ ClarifyAnswer = { question: string; answer: string }
 「不确定」的处理：算「已经问过」（从 `missingCritical` 移除，不再追问），但**绝不写进 `environment`**。
 
 优先级：`澄清回答（声明） > 描述文本（声明） > OAuth 画像（推断）`。
+
+### 7.1 写入前的值域校验（`ANSWER_VALUE_PATTERNS`）
+
+回答被映射到某个维度之后，还要过一道「这个值像不像该维度的值」：
+
+| 维度 | 接受的样子 |
+| :-- | :-- |
+| `platform` | Windows / macOS / Linux / Ubuntu / Debian / WSL… |
+| `runtime` | 本地 / Docker / 云 / 服务器 / k8s… |
+| `buildTool` | Maven / Gradle / npm / pip / poetry / cargo… |
+| `hardware` | NVIDIA / AMD / Intel / RTX / Radeon / Apple… |
+| `versions` | 含数字或「版 / beta / rc」 |
+
+不合格的回答**不写进环境，但问题仍算问过**（不再追问）。
+这是「你使用 是，此方案基于 Maven」那个 bug 的第二道防线：
+选项顺序可能再被改错，用户也可能自己在输入框里打「是」。
+
+另外构建工具的比较从「严格相等」改为「包含」：
+`Maven`、`Maven Wrapper`、`Apache Maven` 是同一件事，严格相等会造出假冲突。
 
 ## 8. 成本
 

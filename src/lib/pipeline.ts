@@ -173,7 +173,7 @@ export function judgeApplicability(
 
   // 构建工具冲突
   if (env.buildTool && premise.buildTool) {
-    if (env.buildTool.toLowerCase() !== premise.buildTool.toLowerCase()) {
+    if (!buildToolsOverlap(env.buildTool, premise.buildTool)) {
       return {
         applicability: 'conflicts',
         conflictReason: `你使用 ${env.buildTool}，此方案基于 ${premise.buildTool}`,
@@ -221,7 +221,7 @@ export function judgeApplicability(
     };
   }
   if (premise.buildTool && inferredBuildTool) {
-    if (premise.buildTool.toLowerCase() !== inferredBuildTool.toLowerCase()) {
+    if (!buildToolsOverlap(premise.buildTool, inferredBuildTool)) {
       return {
         applicability: 'conflicts',
         conflictReason: `你的项目看起来使用 ${inferredBuildTool}，此方案基于 ${premise.buildTool}`,
@@ -332,6 +332,39 @@ const ANSWER_FIELD_PATTERNS: Array<{
   { field: 'versions', test: /版本/ },
 ];
 
+/**
+ * 写入环境前必须过这一关：值本身得像这个维度的东西。
+ *
+ * ★ 起因（2026-11-17 实测）：修复选项顺序之前，用户对
+ *   「构建工具及依赖声明方式（…是否用 BOM…）」选了「是」，
+ *   结果 `buildTool` 被写成字符串「是」，判出
+ *   「你使用 是，此方案基于 Maven」这种自相矛盾的结论。
+ *
+ *   选项顺序已经修正，但这一层不能省：用户完全可能自己在输入框里打「是」。
+ */
+const ANSWER_VALUE_PATTERNS: Record<
+  'platform' | 'runtime' | 'buildTool' | 'hardware' | 'versions',
+  RegExp
+> = {
+  platform:
+    /windows|mac|darwin|linux|ubuntu|debian|centos|fedora|rocky|alma|alpine|kali|wsl|win\s*(?:7|8|10|11|server)/i,
+  runtime: /本地|本机|docker|容器|云|服务器|k8s|kubernetes|vercel|railway|内网/i,
+  buildTool: /maven|gradle|npm|yarn|pnpm|pip|poetry|conda|cargo|go\s*mod|\bant\b|bazel/i,
+  hardware: /nvidia|amd|intel|rtx|gtx|radeon|geforce|\barc\b|apple|m[1-4]\b/i,
+  versions: /\d|版|beta|alpha|rc|latest/i,
+};
+
+/**
+ * 构建工具也用"包含"比较，而不是严格相等。
+ * 「Maven Wrapper」「Apache Maven」与「Maven」是同一件事，
+ * 严格相等会造出"你使用 Maven Wrapper，此方案基于 Maven"这种假冲突。
+ */
+function buildToolsOverlap(a: string, b: string): boolean {
+  const x = a.toLowerCase().trim();
+  const y = b.toLowerCase().trim();
+  return x === y || x.includes(y) || y.includes(x);
+}
+
 export function applyAnswers(profile: UserProfile, answers: ClarifyAnswer[] = []): UserProfile {
   if (!answers.length) return profile;
 
@@ -347,6 +380,8 @@ export function applyAnswers(profile: UserProfile, answers: ClarifyAnswer[] = []
 
     const hit = ANSWER_FIELD_PATTERNS.find(({ test }) => test.test(question));
     if (!hit) continue;
+    // 值不像这个维度 → 不写进环境（但这条问题仍算"问过了"，不再追问）
+    if (!ANSWER_VALUE_PATTERNS[hit.field].test(a)) continue;
     if (hit.field === 'versions') {
       if (!env.versions.includes(a)) env.versions = [...env.versions, a];
     } else {

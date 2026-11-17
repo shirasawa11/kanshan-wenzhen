@@ -34,17 +34,25 @@ export type ClarifyAnswer = z.infer<typeof ClarifyAnswerSchema>;
 /**
  * 选项规则表。
  *
- * 顺序有意义：「是否已安装 X」这类是非题必须排在「容器」之前，
- * 否则会被泛化的关键词吃掉，给出一堆不相干的选项。
+ * ★ 顺序有意义，而且是踩过坑的（2026-11-17）：
+ *   曾把「是否」放在第一位，结果演示案例里的
+ *   「构建工具及依赖声明方式（Maven/Gradle、是否用 BOM 或统一版本变量）」
+ *   被是非题规则命中，只给了「是 / 否 / 不确定」。
+ *   用户按字面理解选了「是」（本意是"我用 Maven"），
+ *   而系统把「是」当成了构建工具的名字写进环境，
+ *   于是判出「你使用 是，此方案基于 Maven」这种自相矛盾的冲突。
+ *
+ *   结论：具体维度词（构建工具/系统/运行时/显卡）必须优先，
+ *   泛化的「是否」只能兜底。
  */
 const RULES: Array<{ test: RegExp; options: string[] }> = [
-  // 是非题优先：问「是否/有没有」时，用户只需要回答是/否
-  { test: /是否|有没有|是不是/, options: ['是', '否'] },
+  { test: /构建工具|包管理|依赖声明|依赖管理/, options: ['Maven', 'Gradle', 'npm', 'pip'] },
   { test: /操作系统|发行版|系统版本|平台/, options: ['Windows', 'macOS', 'Linux'] },
   { test: /运行时|部署方式|部署形态|跑在哪里/, options: ['本地', 'Docker', '云服务器'] },
-  { test: /构建工具|包管理|依赖声明|依赖管理/, options: ['Maven', 'Gradle', 'npm', 'pip'] },
   { test: /显卡|GPU|显存|硬件/, options: ['NVIDIA', 'AMD', 'Intel'] },
   { test: /模型/, options: ['GPT-4o', 'Claude', 'DeepSeek', 'Qwen'] },
+  // 只有前面都不匹配时才退到是非题
+  { test: /是否|有没有|是不是/, options: ['是', '否'] },
 ];
 
 /**
