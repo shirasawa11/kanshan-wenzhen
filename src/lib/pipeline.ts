@@ -33,7 +33,7 @@ export type ProgressEvent =
   | { type: 'deconstruct:done'; profile: UserProfile; queries: string[] }
   | { type: 'profile:updated'; profile: UserProfile }
   | { type: 'search:start'; queryCount: number }
-  | { type: 'search:done'; candidateCount: number; withCommentCount: number }
+  | { type: 'search:done'; candidateCount: number; withCommentCount: number; failedCount: number }
   | { type: 'rank:done'; topCount: number }
   | { type: 'extract:start' }
   | { type: 'extract:done'; solutionCount: number }
@@ -444,12 +444,24 @@ export async function prepare(
 
   // ---- 阶段二：多角度并行检索 ----
   onProgress({ type: 'search:start', queryCount: queries.length });
-  const candidates = await multiAngleSearch(queries);
+  /**
+   * 检索失败必须被计数并上报（O29）。
+   * 静默丢弃会让"候选少了 40 条"看起来像"网上内容少"，
+   * 实际是限流——用户会因此怀疑产品能力，而不是重试。
+   */
+  let failedCount = 0;
+  const candidates = await multiAngleSearch(queries, {
+    onQueryFailure: ({ query, endpoint, error }) => {
+      failedCount += 1;
+      console.warn(`[search] ${endpoint} 检索失败「${query}」: ${error.message}`);
+    },
+  });
   const withCommentCount = candidates.filter((c) => c.CommentInfoList?.length).length;
   onProgress({
     type: 'search:done',
     candidateCount: candidates.length,
     withCommentCount,
+    failedCount,
   });
 
   const top = candidates.length

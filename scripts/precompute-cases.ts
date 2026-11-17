@@ -76,6 +76,9 @@ async function loadCases(filter?: string): Promise<CaseFile[]> {
   });
 }
 
+/** 预计算期间失败的检索条数。非 0 就意味着 L3 里有洞，现场会打网络 */
+let failedSearches = 0;
+
 async function precomputeOne(c: CaseFile): Promise<ManifestEntry | null> {
   const star = c.isDemoPrimary ? '★ ' : '  ';
   console.log(`\n${star}${c.id} ${c.title}`);
@@ -87,6 +90,12 @@ async function precomputeOne(c: CaseFile): Promise<ManifestEntry | null> {
       onProgress: (e) => {
         if (e.type === 'search:done') {
           console.log(dim(`    检索 ${e.candidateCount} 条候选，${e.withCommentCount} 条带评论`));
+          if (e.failedCount > 0) {
+            failedSearches += e.failedCount;
+            console.log(
+              `    ${r('✗')} ${r(`${e.failedCount} 条检索失败`)}（重试后仍未成功）——预计算不可用于零网络 Demo`,
+            );
+          }
         }
         if (e.type === 'extract:done') {
           console.log(dim(`    抽取 ${e.solutionCount} 个解法`));
@@ -272,13 +281,36 @@ async function main() {
       `目录内共 ${diskKeys.length} 个缓存条目`,
   );
 
+  /**
+   * 有 case 整体失败（例如检索全挂、直接抛错）时，`entries` 会比 `cases` 少。
+   * 这种情况必须判失败——否则"某个 case 挂了但另一个成功"会让进程以 exit 0 结束，
+   * 恰好把「检索全失败」这条最需要报警的路径漏掉。
+   */
+  if (entries.length !== cases.length) {
+    console.log(
+      r(`✗ ${cases.length - entries.length}/${cases.length} 个 case 预计算失败，Demo 不可依赖本次结果`),
+    );
+    process.exitCode = 1;
+  }
+
   if (entries.length) {
     const pass = await verify(entries);
+    const complete = entries.length === cases.length && failedSearches === 0;
     console.log(`\n${'='.repeat(70)}`);
-    if (pass) {
+    if (pass && complete) {
       console.log(g('✓ 离线校验通过，Demo 现场零网络调用'));
+    } else if (pass && !complete) {
+      // 缓存能命中，但预计算本身有洞：不能说"通过"，否则和上面的 ✗ 自相矛盾
+      console.log(y('△ 离线校验通过，但本次预计算有失败项（见上方 ✗），Demo 不可依赖本次结果'));
+      process.exitCode = 1;
     } else {
       console.log(r('✗ 离线校验未全部通过，现场仍有 429 风险'));
+      process.exitCode = 1;
+    }
+    if (failedSearches > 0) {
+      console.log(
+        r(`✗ 本次预计算有 ${failedSearches} 条检索失败，对应 query 未落盘——现场可能穿透到网络`),
+      );
       process.exitCode = 1;
     }
     console.log('='.repeat(70) + '\n');

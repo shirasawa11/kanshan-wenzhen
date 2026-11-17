@@ -9,6 +9,7 @@
     "start": "next start",
     "lint": "next lint",
     "typecheck": "tsc --noEmit",
+    "test:search": "tsx scripts/tests/multi-angle-search.test.ts",
     "check-env": "node scripts/check-env.mjs",
     "eval": "tsx scripts/eval.ts",
     "precompute": "tsx scripts/precompute-cases.ts",

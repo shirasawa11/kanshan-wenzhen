@@ -176,7 +176,8 @@ export default function Home() {
             case 'search:done':
               setLogs((l) => [
                 ...l,
-                `找到 ${e.candidateCount} 条候选，其中 ${e.withCommentCount} 条带评论`,
+                `找到 ${e.candidateCount} 条候选，其中 ${e.withCommentCount} 条带评论` +
+                  (e.failedCount > 0 ? `（${e.failedCount} 次检索请求失败，结果可能不完整）` : ''),
               ]);
               break;
             case 'rank:done':

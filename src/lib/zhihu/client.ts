@@ -118,31 +118,106 @@ export async function searchGlobal(query: string, count = 10, filter?: string): 
  * 按 ContentID 去重；同一内容在多个 query 下命中时保留命中次数，
  * 可作为后续重排的辅助信号。
  */
+export interface MultiAngleSearchOptions {
+  includeGlobal?: boolean;
+  countEach?: number;
+  /**
+   * 某条 query 在重试后仍然失败时的回调。
+   *
+   * ★ 为什么需要它（2026-11-17 实测）：旧实现用 `Promise.allSettled` 之后
+   *   `if (r.status !== 'fulfilled') continue`，失败被彻底吞掉。
+   *   预计算重建时 16 条查询里有 2 条被限流，候选数从 120 掉到 111，
+   *   界面上看起来只是"网上内容少"，实际是检索挂了。**这比报错危险**。
+   */
+  onQueryFailure?: (info: { query: string; endpoint: 'zhihu' | 'global'; error: Error }) => void;
+}
+
 export async function multiAngleSearch(
   queries: string[],
-  opts: { includeGlobal?: boolean; countEach?: number } = {},
+  opts: MultiAngleSearchOptions = {},
 ): Promise<Array<ZhihuItem & { hitCount: number; hitQueries: string[] }>> {
-  const { includeGlobal = true, countEach = 10 } = opts;
+  const { includeGlobal = true, countEach = 10, onQueryFailure } = opts;
 
   const tasks = queries.flatMap((q) => {
-    const list = [searchZhihu(q, countEach).then((items) => ({ q, items }))];
-    if (includeGlobal) list.push(searchGlobal(q, countEach).then((items) => ({ q, items })));
-    return list;
+    const endpoints: Array<{ endpoint: 'zhihu' | 'global'; run: () => Promise<ZhihuItem[]> }> = [
+      { endpoint: 'zhihu', run: () => searchZhihu(q, countEach) },
+    ];
+    if (includeGlobal) endpoints.push({ endpoint: 'global', run: () => searchGlobal(q, countEach) });
+    return endpoints.map((e) => ({ ...e, q }));
   });
 
-  const settled = await Promise.allSettled(tasks);
+  type Ok = { q: string; endpoint: 'zhihu' | 'global'; items: ZhihuItem[] };
+  const settled = await Promise.allSettled(tasks.map((t) => t.run().then((items) => ({ ...t, items }))));
+
+  const ok: Ok[] = [];
+  const failed: typeof tasks = [];
+  // 用数组而不是 `let firstError = null`：赋值发生在 forEach 回调里，
+  // TS 的控制流分析看不到，会把变量窄化成 null，`firstError?.message` 直接报 never
+  const errors: Error[] = [];
+
+  settled.forEach((r, i) => {
+    if (r.status === 'fulfilled') ok.push(r.value as Ok);
+    else {
+      failed.push(tasks[i]);
+      errors.push(r.reason instanceof Error ? r.reason : new Error(String(r.reason)));
+    }
+  });
+
+  /**
+   * 失败重试一次。
+   *
+   * 单次 503 / 30001 在实测里并不罕见（并发 3 打满时会偶发）。
+   * 重试的代价是几百毫秒，收益是候选集完整——而候选完整性直接决定解法的覆盖面。
+   */
+  if (failed.length) {
+    await new Promise((r) => setTimeout(r, 800));
+    const retried = await Promise.allSettled(
+      failed.map((t) => t.run().then((items) => ({ ...t, items }))),
+    );
+    retried.forEach((r, i) => {
+      if (r.status === 'fulfilled') {
+        ok.push(r.value as Ok);
+      } else {
+        const t = failed[i];
+        const err = r.reason instanceof Error ? r.reason : new Error(String(r.reason));
+        // 上报失败不能反过来炸掉检索：回调里出问题只记日志，保留已拿到的部分结果
+        try {
+          onQueryFailure?.({ query: t.q, endpoint: t.endpoint, error: err });
+        } catch (cbErr) {
+          console.error('[search] onQueryFailure 回调抛错，已忽略:', cbErr);
+        }
+      }
+    });
+  }
+
+  /**
+   * 全部失败 = 检索本身挂了，不是"网上没有内容"。
+   * 必须抛错，让上层显示真实原因；否则会走到"没有解法"的空结果文案，
+   * 把一次故障说成"这个问题确实没人写过"。
+   *
+   * ★ 错误串里必须带**第一条底层错误**（2026-11-17 测试 agent 指出）：
+   *   原本文案是「…多为网络或频率限制」，把真实原因吞了，
+   *   于是缺 Secret（auth）、20001（鉴权）、30001（限流）都会被
+   *   classifyError 统一判成"请求太频繁"，让用户白等。
+   *   现在底层信息透传，分类器能各自命中。
+   */
+  if (!ok.length) {
+    throw new Error(
+      `检索全部失败（${tasks.length} 条请求，重试后仍失败）：${errors[0]?.message ?? '未知原因'}`,
+    );
+  }
+
   const merged = new Map<string, ZhihuItem & { hitCount: number; hitQueries: string[] }>();
 
-  for (const r of settled) {
-    if (r.status !== 'fulfilled') continue;
-    for (const item of r.value.items) {
+  for (const r of ok) {
+    for (const item of r.items) {
       const key = item.ContentID || item.Url;
       const exist = merged.get(key);
       if (exist) {
         exist.hitCount += 1;
-        if (!exist.hitQueries.includes(r.value.q)) exist.hitQueries.push(r.value.q);
+        if (!exist.hitQueries.includes(r.q)) exist.hitQueries.push(r.q);
       } else {
-        merged.set(key, { ...item, hitCount: 1, hitQueries: [r.value.q] });
+        merged.set(key, { ...item, hitCount: 1, hitQueries: [r.q] });
       }
     }
   }

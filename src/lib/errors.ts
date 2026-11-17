@@ -59,7 +59,7 @@ const RULES: Rule[] = [
     }),
   },
   {
-    test: /429|30001|限流|频繁|rate.?limit|too many/i,
+    test: /429|30001|限流|频繁|频率限制|rate.?limit|too many/i,
     build: () => ({
       kind: 'rate',
       title: '请求太频繁，被平台暂时限制了',
