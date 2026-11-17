@@ -5,9 +5,10 @@ import { SolutionCardView } from '@/components/SolutionCardView';
 import { ZhidaCompare } from '@/components/ZhidaCompare';
 import { ProfileCard } from '@/components/ProfileCard';
 import { StateNotice } from '@/components/StateNotice';
-import { BackgroundPanel, EMPTY_BACKGROUND, draftToBackground, type BackgroundDraft } from '@/components/BackgroundPanel';
+import { ClarifyPanel } from '@/components/ClarifyPanel';
 import { CANCELLED_NOTICE, classifyError, emptyResultNotice, type ClassifiedError } from '@/lib/errors';
 import type { SolutionCard } from '@/lib/schema/solution-card';
+import type { ClarifyItem } from '@/lib/clarify';
 
 /**
  * ★ 这段文本必须与 cases/precomputed/manifest.json 里 case-001 的 userInput 逐字节一致。
@@ -23,9 +24,19 @@ Caused by: java.lang.NoSuchMethodError:
 
 完全不知道哪里出了问题，谁动了我的代码？`;
 
+/**
+ * 两段式问诊的状态机
+ *
+ *   idle       → 什么都没发生
+ *   reading    → 读题 + 检索中（尚不出卡）
+ *   clarifying → 已读完题，等用户回答「还需要确认」的几条
+ *   running    → 正在抽取并合成解法卡
+ */
+type Stage = 'idle' | 'reading' | 'clarifying' | 'running';
+
 export default function Home() {
   const [input, setInput] = useState('');
-  const [running, setRunning] = useState(false);
+  const [stage, setStage] = useState<Stage>('idle');
   const [logs, setLogs] = useState<string[]>([]);
   const [cards, setCards] = useState<SolutionCard[]>([]);
   const [missing, setMissing] = useState<string[]>([]);
@@ -35,16 +46,18 @@ export default function Home() {
   // OAuth 画像推断结果，用于补全用户未声明的环境条件
   const [inferred, setInferred] = useState<{ platform: string | null; domain: string | null } | null>(null);
   /**
-   * 用户显式声明的技术背景（chips 面板）。
-   * 与 inferred 严格区分：这个是「用户自己说的」，上面那个是「系统猜的」。
+   * 澄清条目：由 deconstruct 的 missingCritical 动态生成，
+   * 所以「要问什么」随题目而变——这正是固定 chips 面板做不到的事。
    */
-  const [background, setBackground] = useState<BackgroundDraft>(EMPTY_BACKGROUND);
-  const [bgHighlight, setBgHighlight] = useState(false);
-  const bgPanelRef = useRef<HTMLDivElement | null>(null);
+  const [items, setItems] = useState<ClarifyItem[]>([]);
+  const [answers, setAnswers] = useState<string[]>([]);
+  const clarifyRef = useRef<HTMLDivElement | null>(null);
   // 统一的状态提示：错误 / 额度 / 限流 / 空结果 / 已取消
   const [notice, setNotice] = useState<ClassifiedError | null>(null);
   const [rawError, setRawError] = useState<string | null>(null);
   const abortRef = useRef<AbortController | null>(null);
+
+  const busy = stage === 'reading' || stage === 'running';
 
   /** 拉取直答基线。独立于主管线，失败不影响解法卡 */
   async function fetchZhida(text: string) {
@@ -69,107 +82,190 @@ export default function Home() {
     abortRef.current?.abort();
   }
 
-  async function run() {
-    if (!input.trim() || running) return;
-    setRunning(true);
+  function resetResults() {
     setLogs([]);
     setCards([]);
     setMissing([]);
     setZhidaAnswer(null);
     setNotice(null);
     setRawError(null);
+  }
 
-    // 对照模式下并行拉直答，不阻塞主管线
+  /** 通用 SSE 读取。两段请求共用，保留半截帧容错 */
+  async function readSSE(res: Response, onEvent: (e: any) => void) {
+    if (!res.body) throw new Error('响应没有 body');
+    const reader = res.body.getReader();
+    const decoder = new TextDecoder();
+    let buf = '';
+    while (true) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      buf += decoder.decode(value, { stream: true });
+      const parts = buf.split('\n\n');
+      buf = parts.pop() ?? '';
+      for (const p of parts) {
+        if (!p.startsWith('data: ')) continue;
+        try {
+          onEvent(JSON.parse(p.slice(6)));
+        } catch {
+          /* 半截帧，跳过 */
+        }
+      }
+    }
+  }
+
+  async function postSSE(
+    url: string,
+    body: unknown,
+    onEvent: (e: any) => void,
+    signal: AbortSignal,
+  ) {
+    const res = await fetch(url, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(body),
+      signal,
+    });
+
+    if (!res.ok) {
+      // 非 2xx 时返回的是 JSON 错误体，不是 SSE 流
+      let msg = '';
+      try {
+        const j = await res.json();
+        msg = j?.error ?? JSON.stringify(j);
+      } catch {
+        msg = await res.text().catch(() => '');
+      }
+      throw new Error(msg || `HTTP ${res.status}`);
+    }
+    await readSSE(res, onEvent);
+  }
+
+  /**
+   * 第一段：读题 + 检索，然后**停下来**问用户几个条件。
+   *
+   * 检索放在提问之前是刻意的：它不依赖用户的回答，
+   * 先跑完进缓存，用户填完面板后只剩抽取那一次直答要等。
+   */
+  async function startClarify() {
+    if (!input.trim() || stage !== 'idle') return;
+    resetResults();
+    setItems([]);
+    setAnswers([]);
+    setStage('reading');
+
     if (compare) void fetchZhida(input);
+
+    const ac = new AbortController();
+    abortRef.current = ac;
+    let next: ClarifyItem[] = [];
+    let failed = false;
+
+    try {
+      await postSSE(
+        '/api/clarify',
+        { input, inferred },
+        (e) => {
+          switch (e.type) {
+            case 'deconstruct:start':
+              setLogs((l) => [...l, '正在读你的问题…']);
+              break;
+            case 'deconstruct:done':
+              setLogs((l) => [...l, `已拆出 ${e.queries.length} 个检索角度`]);
+              break;
+            case 'search:done':
+              setLogs((l) => [
+                ...l,
+                `找到 ${e.candidateCount} 条候选，其中 ${e.withCommentCount} 条带评论`,
+              ]);
+              break;
+            case 'rank:done':
+              setLogs((l) => [...l, `重排后取前 ${e.topCount} 条待分析`]);
+              break;
+            case 'clarify:done':
+              next = (e.items ?? []) as ClarifyItem[];
+              break;
+            case 'error':
+              failed = true;
+              setRawError(e.message ?? null);
+              setNotice(classifyError(e.message));
+              break;
+          }
+        },
+        ac.signal,
+      );
+    } catch (e: any) {
+      failed = true;
+      if (e?.name === 'AbortError') {
+        setNotice(CANCELLED_NOTICE);
+      } else {
+        setRawError(e?.message ?? String(e));
+        setNotice(classifyError(e));
+      }
+    } finally {
+      abortRef.current = null;
+    }
+
+    if (failed) {
+      setStage('idle');
+      return;
+    }
+
+    setItems(next);
+    setAnswers(new Array(next.length).fill(''));
+
+    if (next.length === 0) {
+      // 没有需要确认的条件：不停，直接出卡
+      await runDiagnose(next, []);
+      return;
+    }
+
+    setStage('clarifying');
+    window.setTimeout(() => {
+      clarifyRef.current?.scrollIntoView({ behavior: 'smooth', block: 'center' });
+    }, 80);
+  }
+
+  /** 第二段：带着用户的回答抽取并合成。回答为空时等同于「跳过」 */
+  async function runDiagnose(withItems: ClarifyItem[], withAnswers: string[]) {
+    setStage('running');
+    const payload = withItems
+      .map((it, i) => ({ question: it.question, answer: (withAnswers[i] ?? '').trim() }))
+      .filter((a) => a.answer);
 
     const ac = new AbortController();
     abortRef.current = ac;
 
     try {
-      const res = await fetch('/api/diagnose', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ input, inferred, background: draftToBackground(background) }),
-        signal: ac.signal,
-      });
-
-      if (!res.ok) {
-        // 非 2xx 时返回的是 JSON 错误体，不是 SSE 流
-        let msg = '';
-        try {
-          const j = await res.json();
-          msg = j?.error ?? JSON.stringify(j);
-        } catch {
-          msg = await res.text().catch(() => '');
-        }
-        setRawError(msg || `HTTP ${res.status}`);
-        setNotice(classifyError(msg || `HTTP ${res.status}`));
-        return;
-      }
-      if (!res.body) {
-        setRawError('响应没有 body');
-        setNotice(classifyError('连接失败'));
-        return;
-      }
-
-      const reader = res.body.getReader();
-      const decoder = new TextDecoder();
-      let buf = '';
-      // 记录检索到的候选数，用于区分"一条都没搜到"和"搜到了但没产出解法"
-      let candidateTotal = 0;
-
-      const handleEvent = (e: any) => {
-        switch (e.type) {
-          case 'deconstruct:done':
-            setLogs((l) => [...l, `已拆出 ${e.queries.length} 个检索角度`]);
-            if (e.profile?.missingCritical?.length) setMissing(e.profile.missingCritical);
-            break;
-          case 'search:done':
-            candidateTotal = e.candidateCount ?? 0;
-            setLogs((l) => [
-              ...l,
-              `找到 ${e.candidateCount} 条候选，其中 ${e.withCommentCount} 条带评论`,
-            ]);
-            break;
-          case 'rank:done':
-            setLogs((l) => [...l, `重排后取前 ${e.topCount} 条进入分析`]);
-            break;
-          case 'extract:start':
-            setLogs((l) => [...l, '正在评估适用性与前提条件…']);
-            break;
-          case 'card':
-            setCards((c) => [...c, e.card]);
-            break;
-          case 'error':
-            setRawError(e.message ?? null);
-            setNotice(classifyError(e.message));
-            break;
-          case 'done':
-            // 官方第 7 条要求「空数据」也有真实提示，不能只显示 0 张卡
-            if ((e.cardCount ?? 0) === 0) {
-              setNotice(emptyResultNotice(e.candidateCount ?? candidateTotal));
-            }
-            break;
-        }
-      };
-
-      while (true) {
-        const { done, value } = await reader.read();
-        if (done) break;
-        buf += decoder.decode(value, { stream: true });
-        const parts = buf.split('\n\n');
-        buf = parts.pop() ?? '';
-        for (const p of parts) {
-          if (!p.startsWith('data: ')) continue;
-          let e: any;
-          try {
-            e = JSON.parse(p.slice(6));
-          } catch {
-            continue; // 半截帧，跳过
+      await postSSE(
+        '/api/diagnose',
+        { input, inferred, answers: payload },
+        (e) => {
+          switch (e.type) {
+            // 回答生效后的画像：missingCritical 已把答过的条目剔除
+            case 'profile:updated':
+              if (e.profile?.missingCritical) setMissing(e.profile.missingCritical);
+              break;
+            case 'extract:start':
+              setLogs((l) => [...l, '正在评估适用性与前提条件…']);
+              break;
+            case 'card':
+              setCards((c) => [...c, e.card]);
+              break;
+            case 'error':
+              setRawError(e.message ?? null);
+              setNotice(classifyError(e.message));
+              break;
+            case 'done':
+              // 官方第 7 条要求「空数据」也有真实提示，不能只显示 0 张卡
+              if ((e.cardCount ?? 0) === 0) {
+                setNotice(emptyResultNotice(e.candidateCount ?? 0));
+              }
+              break;
           }
-          handleEvent(e);
-        }
-      }
+        },
+        ac.signal,
+      );
     } catch (e: any) {
       if (e?.name === 'AbortError') {
         setNotice(CANCELLED_NOTICE);
@@ -179,11 +275,11 @@ export default function Home() {
       }
     } finally {
       abortRef.current = null;
-      setRunning(false);
+      setStage('idle');
     }
   }
 
-  const showSkeleton = running && cards.length === 0 && !notice;
+  const showSkeleton = stage === 'running' && cards.length === 0 && !notice;
 
   return (
     <main className="mx-auto max-w-3xl px-5 py-10">
@@ -202,19 +298,15 @@ export default function Home() {
         className="w-full resize-y rounded-xl border border-slate-300 bg-white p-4 text-sm outline-none focus:border-slate-500"
       />
 
-      <div ref={bgPanelRef}>
-        <BackgroundPanel draft={background} onChange={setBackground} highlight={bgHighlight} />
-      </div>
-
       <div className="mt-3 flex flex-wrap items-center gap-3">
         <button
-          onClick={run}
-          disabled={running || !input.trim()}
+          onClick={startClarify}
+          disabled={busy || !input.trim()}
           className="rounded-lg bg-slate-900 px-5 py-2.5 text-sm font-medium text-white disabled:opacity-40"
         >
-          {running ? '问诊中…' : '开始问诊'}
+          {stage === 'reading' ? '读题中…' : stage === 'running' ? '问诊中…' : '开始问诊'}
         </button>
-        {running && (
+        {busy && (
           <button
             onClick={cancel}
             className="rounded-lg border border-slate-300 px-4 py-2.5 text-sm text-slate-600 hover:bg-slate-100"
@@ -224,7 +316,7 @@ export default function Home() {
         )}
         <button
           onClick={() => setInput(EXAMPLE)}
-          disabled={running}
+          disabled={busy}
           className="text-sm text-slate-500 underline disabled:opacity-40"
         >
           填入示例
@@ -234,12 +326,35 @@ export default function Home() {
             type="checkbox"
             checked={compare}
             onChange={(e) => setCompare(e.target.checked)}
-            disabled={running}
+            disabled={busy}
             className="h-4 w-4 accent-slate-900"
           />
           与知乎直答对照
         </label>
       </div>
+
+      <div ref={clarifyRef}>
+        <ClarifyPanel
+          items={items}
+          answers={answers}
+          busy={stage === 'running'}
+          onChange={(i, v) =>
+            setAnswers((prev) => {
+              const next = [...prev];
+              next[i] = v;
+              return next;
+            })
+          }
+          onConfirm={() => void runDiagnose(items, answers)}
+          onSkip={() => void runDiagnose(items, [])}
+        />
+      </div>
+
+      {stage === 'clarifying' && (
+        <p className="mt-2 text-xs text-slate-400">
+          提示：这些都是选填。直接跳过也能看结果，只是判定会更保守（标注为「未知」而不是「适用」）。
+        </p>
+      )}
 
       <div className="mt-4">
         <ProfileCard onProfileLoaded={setInferred} />
@@ -252,7 +367,7 @@ export default function Home() {
               {l}
             </p>
           ))}
-          {running && <p className="py-0.5 text-slate-400">…</p>}
+          {busy && <p className="py-0.5 text-slate-400">…</p>}
         </div>
       )}
 
@@ -260,12 +375,12 @@ export default function Home() {
         <StateNotice
           notice={notice}
           rawMessage={rawError}
-          onRetry={notice.retryable ? run : undefined}
+          onRetry={notice.retryable ? startClarify : undefined}
           onDismiss={() => setNotice(null)}
         />
       )}
 
-      {missing.length > 0 && (
+      {stage === 'idle' && missing.length > 0 && (
         <div className="mt-4 rounded-xl border-2 border-amber-300 bg-amber-50 p-4">
           <p className="mb-1.5 text-sm font-semibold text-amber-900">还需要确认</p>
           <ul className="list-disc space-y-1 pl-5 text-sm text-amber-900">
@@ -277,32 +392,29 @@ export default function Home() {
             这些条件会直接影响哪个方案对你有效，补充后结果会更准。
           </p>
           {/*
-            两个分支，刻意合并成一个按钮：
-              已选背景 → 直接带着背景重跑（只多花 1 次直答，解构与检索都走缓存）
-              没选背景 → 滚回背景面板并高亮，让他先选
-            否则用户在什么都没选时点它，只会得到一模一样的结果。
+            跑完仍缺条件时，回到澄清面板补答一次。
+            只多花 1 次直答：解构与检索的缓存键没变，必然命中。
           */}
           <button
             type="button"
-            disabled={running}
+            disabled={busy}
             onClick={() => {
-              if (draftToBackground(background)) {
-                void run();
+              if (items.length === 0) {
+                void startClarify();
                 return;
               }
-              bgPanelRef.current?.scrollIntoView({ behavior: 'smooth', block: 'center' });
-              setBgHighlight(true);
-              window.setTimeout(() => setBgHighlight(false), 1800);
+              setStage('clarifying');
+              clarifyRef.current?.scrollIntoView({ behavior: 'smooth', block: 'center' });
             }}
             className="mt-2 rounded-lg border border-amber-400 bg-white px-3 py-1.5 text-xs font-medium text-amber-900 hover:bg-amber-100 disabled:opacity-40"
           >
-            再问一次，带上背景
+            补充条件，再检索一次
           </button>
         </div>
       )}
 
       {compare && (cards.length > 0 || zhidaLoading || zhidaAnswer) && (
-        <ZhidaCompare answer={zhidaAnswer} cards={cards} loading={zhidaLoading || running} />
+        <ZhidaCompare answer={zhidaAnswer} cards={cards} loading={zhidaLoading || busy} />
       )}
 
       {showSkeleton && (

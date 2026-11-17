@@ -280,15 +280,21 @@
 
 - **证据**（2026-11-17 实测）：Docker/Ollama 问题不写系统时，`platform: null` → 4 张卡全 `unknown`，理由统一是「此方案限定 Linux，但你未说明所用平台」；仅补一句「系统是 Ubuntu 22.04」→ 4 张全 `fits`
 - **根因**：`buildDeconstructPrompt` 的「只抽取用户明确说出的信息，严禁推断」是对的，但它把补全责任转移给了不知道要写的用户
-- **动作**：
-  - 新增 `src/components/BackgroundPanel.tsx`（平台/运行时/工具链 chips + 其他 + 版本自由输入，存 `localStorage`）
-  - `user-profile.ts` 新增 `BackgroundSchema` 与 `InferredProfileSchema`（后者顺带消掉 O19 的 `as any`）
-  - `pipeline.ts` 把环境补全拆成两层：`applyInferredProfile` → `applyDeclaredBackground`，优先级 **chips > 文本 > 画像**，并按维度过滤 `missingCritical`
-  - 结果页「还需要确认」增加「再问一次，带上背景」；未选背景时该按钮改为滚动并高亮面板，避免空点重跑
-- **验证证据**（4 组端到端，真实接口）：无背景回归 0.4 s / 4 卡 / 缓存命中；演示案例 + Linux 6.9 s / 4 `fits`；Docker + Linux 8.0 s / 4 `fits`（改动前 `unknown`×4）；非法 `background` 返回 200 并按无背景降级（`platform: null`，`unknown`×4）。`tsc` exit 0；`next build` exit 0，首页 8.31 → 9.55 kB
-- **成本结论**：只改背景重跑 = **1 次直答**（解构与检索全部命中缓存）
+- **第一版做错了**：在页面常驻固定 chips（平台/运行时/工具链）。它只覆盖 Java/JS 后端排障这一类问题，对「模型为什么不用工具」「RAG 召回不准」毫无意义。**已删除**，教训见 `docs/DEVLOG.md` 会话 8 的决策
+- **最终形态（动态澄清）**：
+  - 问题来自 `deconstruct` 的 `missingCritical`——本来就是模型针对**这一道题**生成的，**不需要额外一次 LLM 调用**
+  - 选项由本地规则表推导（`src/lib/clarify.ts`）：是非题→是/否；系统→OS 三选；显卡→三品牌；推导不出的走自由输入；每条都能答「不确定」
+  - 流程两段：`读题(1 次直答) + 检索(并发，进缓存)` → 澄清面板 → `抽取(1 次直答)` → 卡片
+  - 新增 `src/components/ClarifyPanel.tsx`、`src/lib/clarify.ts`、`POST /api/clarify`
+  - `pipeline.ts` 拆成 `prepare` / `synthesize` / `clarify` / `diagnose`；环境补全拆成 `applyInferredProfile`（猜）→ `applyAnswers`（说）
+- **验证证据**（真实接口）：
+  - `/api/clarify` 对 Docker 问题返回 4 条动态条目，选项分别为「Windows/macOS/Linux/不确定」「是/否/不确定」「自由输入」「自由输入」——**按问题类型自动变化**
+  - 带 1 条回答（平台=Linux）出卡：8.9 s，`environment.platform: "Linux"`，`missingCritical` 由 4 条降为 3 条，4 张卡全 `fits`（改动前为 `unknown`×4）
+  - 澄清阶段 0.5 s（解构与检索全部命中缓存）
+  - `tsc` exit 0；`next build` exit 0，首页 9.4 kB，路由增至 8 条
+- **成本结论**：一次问诊仍是 **2 次直答**（读题 1 + 抽取 1），跳过澄清也是 2 次；只改回答重跑是 1 次
 - **耗额度**：3 次直答（测试用），检索 0
-- **遗留**：`versions` / `hardware` 仍不参与冲突判定（见 O25 遗留）；演示截图因首屏布局变化需重拍
+- **遗留**：`versions` / `hardware` 仍不参与冲突判定（见 O25 遗留）；`missingCritical` 的质量依赖模型，若模型生成废话条目，面板就会问废话
 
 ---
 

@@ -1,6 +1,8 @@
 import { NextRequest } from 'next/server';
+import { z } from 'zod';
 import { diagnose, type ProgressEvent } from '@/lib/pipeline';
-import { BackgroundSchema, InferredProfileSchema } from '@/lib/schema/user-profile';
+import { ClarifyAnswerSchema } from '@/lib/clarify';
+import { InferredProfileSchema } from '@/lib/schema/user-profile';
 
 export const runtime = 'nodejs';
 export const maxDuration = 300;
@@ -18,7 +20,7 @@ export async function POST(req: NextRequest) {
   const body = (await req.json()) as {
     input?: string;
     inferred?: unknown;
-    background?: unknown;
+    answers?: unknown;
   };
   const input = body.input;
   if (!input?.trim()) {
@@ -31,11 +33,11 @@ export async function POST(req: NextRequest) {
   /**
    * 入参校验走 zod，且**非法即降级**而不是 4xx。
    *
-   * 理由：背景面板是可选增强，格式不对最多是"没帮上忙"，
+   * 理由：澄清回答是可选增强，格式不对最多是"没帮上忙"，
    * 不该让用户连问题都问不了。
    */
   const inferredParsed = InferredProfileSchema.safeParse(body.inferred);
-  const backgroundParsed = BackgroundSchema.safeParse(body.background);
+  const answersParsed = z.array(ClarifyAnswerSchema).max(8).safeParse(body.answers);
 
   const encoder = new TextEncoder();
   const stream = new ReadableStream({
@@ -47,7 +49,7 @@ export async function POST(req: NextRequest) {
         const res = await diagnose(input, {
           onProgress: send,
           inferred: inferredParsed.success ? inferredParsed.data : undefined,
-          background: backgroundParsed.success ? backgroundParsed.data : undefined,
+          answers: answersParsed.success ? answersParsed.data : undefined,
         });
         send({ type: 'done', cardCount: res.cards.length, candidateCount: res.candidateCount });
       } catch (err: any) {

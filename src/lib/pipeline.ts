@@ -5,11 +5,11 @@ import { buildDeconstructPrompt } from './prompts/deconstruct';
 import { buildExtractPrompt, toEvidenceInput } from './prompts/extract';
 import {
   DeconstructResultSchema,
-  type Background,
   type DeconstructResult,
   type UserProfile,
   type Domain,
 } from './schema/user-profile';
+import { toClarifyItems, UNCERTAIN_WORDS, type ClarifyAnswer, type ClarifyItem } from './clarify';
 import {
   ExtractionResultSchema,
   SolutionCardSchema,
@@ -30,6 +30,7 @@ import {
 export type ProgressEvent =
   | { type: 'deconstruct:start' }
   | { type: 'deconstruct:done'; profile: UserProfile; queries: string[] }
+  | { type: 'profile:updated'; profile: UserProfile }
   | { type: 'search:start'; queryCount: number }
   | { type: 'search:done'; candidateCount: number; withCommentCount: number }
   | { type: 'rank:done'; topCount: number }
@@ -58,13 +59,13 @@ export interface DiagnoseOptions {
     domain?: Domain | null;
   };
   /**
-   * 用户在背景面板里**显式选择**的环境条件（2026-11-17）。
+   * 用户在澄清环节给出的回答（2026-11-17 改为动态澄清）。
    *
    * 优先级高于文本抽取与画像推断：
-   *   chips（声明） > 描述文本（声明） > OAuth 画像（推断）
-   * 点选比随口的描述更接近真实意图，而推断永远只能兜底。
+   *   澄清回答（声明） > 描述文本（声明） > OAuth 画像（推断）
+   * 回答了但内容为「不确定」的条目，只算"问过了"，不会写进 environment。
    */
-  background?: Background;
+  answers?: ClarifyAnswer[];
   onProgress?: (e: ProgressEvent) => void;
 }
 
@@ -311,94 +312,163 @@ function applyInferredProfile(raw: UserProfile, inferred?: DiagnoseOptions['infe
 }
 
 /**
- * 第二层：背景面板的显式声明。
+ * 第二层：澄清环节的回答。
  *
- * 与画像的差别只有一点，但很关键：这是**用户自己选的**。
- * 所以它能覆盖文本抽取的结果，也能把对应的「还需要确认」提示抹掉。
+ * 与画像的差别只有一点，但很关键：这是**用户自己答的**。
+ * 所以它能覆盖文本抽取的结果，也能把对应的问题从「还需要确认」里抹掉。
+ *
+ * 只有能对上维度的回答才写进 environment；
+ * 对不上的（例如「容器内日志没有 CUDA 输出」）仍然保留，
+ * 通过 `answers` 原样传给抽取 prompt —— 模型比正则更懂它是什么意思。
  */
-const BACKGROUND_FIELD_PATTERNS: Array<{ field: keyof Background; test: RegExp }> = [
-  { field: 'platform', test: /平台|操作系统|系统|发行版/ },
-  { field: 'runtime', test: /运行时|容器|Docker|部署方式|部署形态/ },
-  { field: 'buildTool', test: /构建工具|包管理|Maven|Gradle|npm|pip/ },
+const ANSWER_FIELD_PATTERNS: Array<{
+  field: 'platform' | 'runtime' | 'buildTool' | 'hardware' | 'versions';
+  test: RegExp;
+}> = [
+  { field: 'platform', test: /操作系统|发行版|系统版本|平台/ },
+  { field: 'runtime', test: /运行时|部署方式|部署形态|跑在哪里/ },
+  { field: 'buildTool', test: /构建工具|包管理|依赖声明|依赖管理/ },
+  { field: 'hardware', test: /显卡|GPU|显存|硬件/ },
   { field: 'versions', test: /版本/ },
 ];
 
-function applyDeclaredBackground(profile: UserProfile, bg?: Background): UserProfile {
-  if (!bg) return profile;
+export function applyAnswers(profile: UserProfile, answers: ClarifyAnswer[] = []): UserProfile {
+  if (!answers.length) return profile;
 
-  const declared = new Set<keyof Background>();
-  if (bg.platform) declared.add('platform');
-  if (bg.runtime) declared.add('runtime');
-  if (bg.buildTool) declared.add('buildTool');
-  if (bg.versions.length) declared.add('versions');
-  if (declared.size === 0) return profile;
+  const env = { ...profile.environment };
+  const answered = new Set<string>();
+
+  for (const { question, answer } of answers) {
+    const a = answer.trim();
+    if (!a) continue;
+    answered.add(question);
+    // 「不确定」= 已经问过了，但不是有效声明。绝不拿它去填 environment
+    if (UNCERTAIN_WORDS.test(a)) continue;
+
+    const hit = ANSWER_FIELD_PATTERNS.find(({ test }) => test.test(question));
+    if (!hit) continue;
+    if (hit.field === 'versions') {
+      if (!env.versions.includes(a)) env.versions = [...env.versions, a];
+    } else {
+      env[hit.field] = a;
+    }
+  }
 
   return {
     ...profile,
-    environment: {
-      ...profile.environment,
-      platform: bg.platform ?? profile.environment.platform,
-      runtime: bg.runtime ?? profile.environment.runtime,
-      buildTool: bg.buildTool ?? profile.environment.buildTool,
-      versions: bg.versions.length ? bg.versions : profile.environment.versions,
-    },
-    missingCritical: profile.missingCritical.filter(
-      (m) => !BACKGROUND_FIELD_PATTERNS.some(({ field, test }) => declared.has(field) && test.test(m)),
-    ),
+    environment: env,
+    missingCritical: profile.missingCritical.filter((m) => !answered.has(m)),
   };
 }
 
 // ============================================================
 // 主流程
 // ============================================================
-export async function diagnose(
+
+export interface PreparedDiagnosis {
+  profile: UserProfile;
+  queries: string[];
+  candidates: ZhihuItem[];
+  /** 用初始画像排出来的前 topK，仅供澄清环节展示用；合成前会用最终画像重排 */
+  top: ZhihuItem[];
+  withCommentCount: number;
+}
+
+/**
+ * 阶段一 + 二：读题、拆查询、多角度检索、重排截断。
+ *
+ * ★ 为什么要独立出来：
+ *   澄清流程需要在「读到题、还没出卡」的中间点停下来问用户，
+ *   直接问诊流程则一路跑完。两者共享这一段，只是后者不停。
+ *
+ * ★ 为什么检索放在提问之前：
+ *   检索不依赖用户的回答。先跑完并写进缓存，用户填完澄清面板后
+ *   只需要等抽取那一次直答，而不是「检索 + 抽取」两段。
+ */
+export async function prepare(
   userInput: string,
   opts: DiagnoseOptions = {},
-): Promise<DiagnoseResult> {
-  const { topK = 18, onProgress = () => {}, inferred, background } = opts;
+): Promise<PreparedDiagnosis> {
+  const { topK = 18, onProgress = () => {}, inferred } = opts;
 
   // ---- 阶段一：解构 ----
   onProgress({ type: 'deconstruct:start' });
   const { profile: rawProfile, queries } = await deconstruct(userInput);
-
-  /**
-   * 环境补全分两层，顺序不能反。
-   *
-   * 1. OAuth 画像推断（§5.4）—— 只填用户没说的字段，属于「猜」
-   * 2. 背景面板声明 —— 用户亲手选的，属于「说」，优先级更高
-   *
-   * 先推断后声明，声明才能覆盖推断；反过来会让画像压过用户的选择。
-   */
-  const profile: UserProfile = applyDeclaredBackground(
-    applyInferredProfile(rawProfile, inferred),
-    background,
-  );
-
+  // 画像推断属于「猜」，只填用户没说的字段；用户的回答在合成阶段才合进来
+  const profile = applyInferredProfile(rawProfile, inferred);
   onProgress({ type: 'deconstruct:done', profile, queries });
 
   // ---- 阶段二：多角度并行检索 ----
   onProgress({ type: 'search:start', queryCount: queries.length });
   const candidates = await multiAngleSearch(queries);
-  const withComment = candidates.filter((c) => c.CommentInfoList?.length).length;
+  const withCommentCount = candidates.filter((c) => c.CommentInfoList?.length).length;
   onProgress({
     type: 'search:done',
     candidateCount: candidates.length,
-    withCommentCount: withComment,
+    withCommentCount,
   });
+
+  const top = candidates.length
+    ? rankCandidates(candidates, profile)
+        .slice(0, topK)
+        .map((r) => r.item as ZhihuItem)
+    : [];
+  onProgress({ type: 'rank:done', topCount: top.length });
+
+  return { profile, queries, candidates, top, withCommentCount };
+}
+
+export interface ClarifyResult {
+  items: ClarifyItem[];
+  profile: UserProfile;
+  queries: string[];
+  candidateCount: number;
+}
+
+/**
+ * 澄清：读到题、检索完，但先不出卡，只把「缺什么」交回给用户。
+ *
+ * 这一段的额度成本是 1 次直答（解构）。检索是免费额度的大头，但那是另一本账。
+ */
+export async function clarify(
+  userInput: string,
+  opts: DiagnoseOptions = {},
+): Promise<ClarifyResult> {
+  const prepared = await prepare(userInput, opts);
+  return {
+    items: toClarifyItems(prepared.profile.missingCritical),
+    profile: prepared.profile,
+    queries: prepared.queries,
+    candidateCount: prepared.candidates.length,
+  };
+}
+
+/** 阶段三：抽取 + 合成 + 判定。澄清回答在这里生效 */
+export async function synthesize(
+  prepared: PreparedDiagnosis,
+  opts: DiagnoseOptions = {},
+): Promise<DiagnoseResult> {
+  const { topK = 18, onProgress = () => {}, answers = [] } = opts;
+  const { queries, candidates } = prepared;
+
+  const profile = applyAnswers(prepared.profile, answers);
+  // 无条件广播：即使一个字都没答，前端也需要这份 missingCritical
+  // 来渲染"还需要确认"（跳过澄清时全靠它）
+  onProgress({ type: 'profile:updated', profile });
 
   if (!candidates.length) {
     return { profile, queries, candidateCount: 0, cards: [] };
   }
 
-  // ---- 阶段三前：重排截断 ----
-  const ranked = rankCandidates(candidates, profile);
-  const top = ranked.slice(0, topK).map((r) => r.item as ZhihuItem);
-  onProgress({ type: 'rank:done', topCount: top.length });
+  // 用最终画像重排：回答了「平台=Linux」之后，平台相关的证据权重会变
+  const top = rankCandidates(candidates, profile)
+    .slice(0, topK)
+    .map((r) => r.item as ZhihuItem);
 
   // ---- 阶段三：抽取 + 合成 ----
   onProgress({ type: 'extract:start' });
   const evidenceInput = toEvidenceInput(top);
-  const rawExtract = await zhidaJson<unknown>(buildExtractPrompt(profile, evidenceInput));
+  const rawExtract = await zhidaJson<unknown>(buildExtractPrompt(profile, evidenceInput, answers));
   const parsed = ExtractionResultSchema.safeParse(rawExtract);
   if (!parsed.success) {
     onProgress({ type: 'error', message: '解法抽取结构校验失败' });
@@ -453,4 +523,18 @@ export async function diagnose(
   cards.sort((a, b) => order[a.applicability] - order[b.applicability] || b.confidence - a.confidence);
 
   return { profile, queries, candidateCount: candidates.length, cards };
+}
+
+/**
+ * 一站式问诊：读题 → 检索 → 抽取 → 出卡。
+ *
+ * 澄清流程走的是 `prepare` + `synthesize` 两段（中间停下来问用户），
+ * 这里是给「不需要澄清」的场景（eval 脚本、直接调用的 API）保留的合成入口。
+ */
+export async function diagnose(
+  userInput: string,
+  opts: DiagnoseOptions = {},
+): Promise<DiagnoseResult> {
+  const prepared = await prepare(userInput, opts);
+  return synthesize(prepared, opts);
 }

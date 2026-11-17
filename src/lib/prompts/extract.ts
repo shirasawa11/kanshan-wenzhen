@@ -33,7 +33,11 @@ export function toEvidenceInput(items: ZhihuItem[], maxBodyChars = 700): Evidenc
   }));
 }
 
-export function buildExtractPrompt(profile: UserProfile, evidence: EvidenceInput[]): string {
+export function buildExtractPrompt(
+  profile: UserProfile,
+  evidence: EvidenceInput[],
+  answers: Array<{ question: string; answer: string }> = [],
+): string {
   const evidenceText = evidence
     .map(
       (e) =>
@@ -55,6 +59,18 @@ export function buildExtractPrompt(profile: UserProfile, evidence: EvidenceInput
   ]
     .filter(Boolean)
     .join('\n  ');
+
+  /**
+   * 澄清环节的回答。
+   *
+   * 有些回答对不上 environment 的五个维度（例如「容器内日志没有 CUDA 输出」），
+   * 但它们对判断解法是否适用极其有用。所以原样交给模型，让它自己用。
+   */
+  const answersText = answers.length
+    ? `\n  【用户补充的条件】（用户在追问环节亲手答的，可靠性高于症状描述）\n${answers
+        .map((a) => `    · ${a.question}：${a.answer}`)
+        .join('\n')}`
+    : '';
 
   return `你是技术排障解法抽取器。只输出 JSON，不要任何解释、前缀或 markdown 围栏。
 
@@ -109,7 +125,7 @@ export function buildExtractPrompt(profile: UserProfile, evidence: EvidenceInput
 
 ════════ 用户环境 ════════
   症状：${profile.symptom}
-  ${envText || '（用户未提供环境信息）'}
+  ${envText || '（用户未提供环境信息）'}${answersText}
 
 ════════ 候选证据 ════════
 ${evidenceText}`;

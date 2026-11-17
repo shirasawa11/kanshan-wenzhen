@@ -784,7 +784,7 @@ score = w_1 \cdot sig + w_2 \cdot align + w_3 \cdot fresh + w_4 \cdot match_{sym
 > 没有它，大量方案只能停在 `unknown`；有了它，才能真正判断「这个方案对我是否成立」。
 > 这也是本功能从「数据展示」升级为「解决问题」的分界线。
 
-#### 5.4.1 声明式技术背景（背景面板，2026-11-17）
+#### 5.4.1 动态澄清：读题之后再问（2026-11-17）
 
 画像推断解决的是"系统猜"，但它只覆盖 `platform` 与 `domain` 两个维度，
 且需要用户先授权、置信度还要 ≥0.3。真正的高频场景是：
@@ -798,20 +798,33 @@ score = w_1 \cdot sig + w_2 \cdot align + w_3 \cdot fresh + w_4 \cdot match_{sym
 | Docker/Ollama 问题，未提系统 | `null` | 4 张卡全 `unknown`，理由统一是「此方案限定 Linux，但你未说明所用平台」 |
 | 同上 +「系统是 Ubuntu 22.04」 | `Ubuntu 22.04` | 4 张卡全 `fits` |
 
-所以新增一层**声明**，与两层已有来源构成完整优先级：
+**第一版做错了**：在页面上常驻一组固定 chips（平台/运行时/工具链）。
+它只覆盖 Java/JS 后端排障这一类问题，对「模型为什么不用工具」「RAG 召回不准」
+毫无意义。已删除。
+
+**正解：问题动态、选项固定。**
+
+- 问题来自 `deconstruct` 的 `missingCritical`——它本来就是模型针对**这一道题**
+  生成的「缺失且会影响判断的关键条件」。不需要额外一次 LLM 调用
+- 选项由本地规则表推导（`src/lib/clarify.ts`）：是非题→是/否；系统→OS 三选；
+  显卡→三品牌；版本、容器内表现等推导不出的走自由输入
+- 每条都能答「不确定」：蒙一个假答案会把 `applicability` 从诚实的 `unknown` 变成错误的 `fits`
+
+流程改为两段：
 
 ```
-用户 chips 声明（background） > 描述文本抽取（deconstruct） > 知乎画像推断（inferred）
+输入 → 读题(1 次直答) + 检索(并发, 进缓存) → 澄清面板 → 抽取(1 次直答) → 卡片
 ```
 
-- 控件：`src/components/BackgroundPanel.tsx`，固定清单 + 其他，平台/运行时/工具链/版本四组
-- 契约：`BackgroundSchema`（`src/lib/schema/user-profile.ts`），与 `InferredProfileSchema` 分开传
-- 交互：默认展开、可全部留空（"可选"即跳过）；结果页「还需要确认」处提供「再问一次，带上背景」
-- 持久化：仅存 `localStorage`，不入库、不做身份关联
-- 设计文档：`docs/specs/2026-11-17-background-panel-design.md`
+**检索刻意前置**：它不依赖用户的回答，先跑完进缓存，用户填完只等抽取约 9 秒。
+额度合计仍是 2 次直答，跳过澄清也是 2 次。
 
-**成本结论**：只改背景重跑 = **1 次直答**。解构的缓存键只含问题文本、检索的键只含 query，
-两者必然命中；只有最后一步抽取因 `profile` 变化而重算。
+优先级由此变成三层：`澄清回答（声明） > 描述文本（声明） > OAuth 画像（推断）`。
+回答里对不上五个环境维度的内容不会丢，会原样拼进抽取 prompt 的「用户补充的条件」。
+
+- 组件：`src/components/ClarifyPanel.tsx`、规则表 `src/lib/clarify.ts`
+- 接口：`POST /api/clarify`（SSE，只读题+检索，不发卡）
+- 设计文档：`docs/specs/2026-11-17-dynamic-clarify-design.md`
 
 ### 5.5 ★ 应对直答限流的架构设计（基于 §3.6 实测）
 

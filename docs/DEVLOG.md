@@ -610,3 +610,76 @@
 1. 用户在浏览器里实际点一遍，重点看：chips 选中态、「其他」输入、刷新后回填、结果页重跑
 2. 重拍三张演示截图
 3. 部署 AiWorks
+
+---
+
+## 2026-11-17 · 会话 8：推翻固定 chips，改做「读题后的动态澄清」
+
+**目标**：用户指出固定背景面板只适用小部分问题，要求「没问问题时不要展示，读完题再给出选项让用户选择或补充」。
+
+**结论**：用户判断正确，会话 7 的固定面板被整体删除。改为两段式动态澄清：读题后才出现提问，**问题由 `missingCritical` 动态生成（零新增额度），选项由本地规则表给出**。一次问诊仍是 2 次直答。
+
+### 为什么第一版是错的
+
+固定 chips 假设了「平台 / 运行时 / 工具链」就是全部环境维度。这只对 Java/JS 后端排障成立：
+
+| 问题 | 固定 chips 的有用程度 |
+| :-- | :-- |
+| Docker 部署 Ollama 显卡不识别 | 平台、运行时都有用 |
+| LangChain4j 版本冲突 | 只有工具链有用，其余是噪音 |
+| 「为什么模型不触发工具调用」 | **全部无用** |
+| 「RAG 召回不准」 | **全部无用** |
+
+而 `missingCritical` 本来就会随题变化（实测两组：Docker 问题是「系统 / Container Toolkit / 驱动版本 / 容器内表现」；LangChain4j 问题是「升级前后版本号 / 构建工具 / 是否多模块」）。
+
+### 改动
+
+| 文件 | 动作 |
+| :-- | :-- |
+| `src/lib/clarify.ts` | **新增**。`ClarifyItem` / `ClarifyAnswer` schema、选项规则表、`deriveClarifyOptions`、`toClarifyItems` |
+| `src/components/ClarifyPanel.tsx` | **新增**。动态问题 + 选项 + 自由输入 + 「跳过，直接看结果」 |
+| `src/app/api/clarify/route.ts` | **新增**。SSE，只读题 + 检索，发 `clarify:done`，不发卡 |
+| `src/lib/pipeline.ts` | 拆成 `prepare` / `synthesize` / `clarify` / `diagnose`；`applyDeclaredBackground` → `applyAnswers` |
+| `src/lib/prompts/extract.ts` | 新增 `answers` 参数，把对不上维度的回答拼进「用户补充的条件」 |
+| `src/app/page.tsx` | 改为 `idle/reading/clarifying/running` 状态机；SSE 读取抽成 `readSSE` / `postSSE` |
+| `src/components/BackgroundPanel.tsx` | **删除**（会话 7 新增，仅存活一轮） |
+| `src/lib/schema/user-profile.ts` | 删除 `BackgroundSchema`，保留 `InferredProfileSchema` |
+| `docs/specs/…-design.md` | 重写为动态澄清设计，并改名为 `2026-11-17-dynamic-clarify-design.md` |
+
+### 验证
+
+| # | 检查项 | 方法 | 结果 |
+| --: | :-- | :-- | :-- |
+| 1 | 动态条目与选项 | POST `/api/clarify`（Docker 问题） | ✅ 0.5 s，4 条；选项依次为「Windows/macOS/Linux/不确定」「是/否/不确定」「自由输入」「自由输入」 |
+| 2 | 带回答出卡 | 同上 + 平台=Linux 后 POST `/api/diagnose` | ✅ 8.9 s，`platform:"Linux"`，`missingCritical` 4→3，4 卡全 `fits` |
+| 3 | 事件顺序 | 解析 SSE | ✅ `deconstruct → search → rank → profile:updated → extract → card×4 → done` |
+| 4 | 类型检查 | `tsc --noEmit` | ✅ exit 0 |
+| 5 | 生产构建 | `next build` | ✅ exit 0；首页 9.4 kB，路由 7 → 8 条（新增 `/api/clarify`） |
+
+### 耗额度
+
+| 接口 | 本次 | 说明 |
+| :-- | --: | :-- |
+| 直答 | **1 次** | 只有第二段抽取；读题与检索全部命中缓存 |
+| 检索 | **0 次** | 缓存命中 |
+
+### 决策
+
+1. **承认第一版做错并整段删除，不做"保留+兼容"。** 两套 UI 并存会让用户不知道该点哪个；而且固定面板的存在本身就传达了错误的产品判断（"环境就这几个维度"）。
+2. **问题动态、选项固定。** 问题必须随题变化，否则回答不了「RAG 召回不准」这类问题；选项必须固定，否则要多一次直答且选项质量不可控。
+3. **检索前置到提问之前。** 它不依赖回答，先跑完进缓存；用户填完只等抽取 9 秒而不是 13 秒。这是"两段式"能被接受的关键。
+4. **每条都允许「不确定」。** 逼用户瞎选会让 `applicability` 从诚实的 `unknown` 变成错误的 `fits`——那正是这个产品要解决的问题，不能自己制造。
+5. **不新增直答调用。** 整个改动把额度维持在一次问诊 2 次，跳过后也是 2 次。
+
+### 遗留
+
+- `missingCritical` 质量依赖模型：若模型生成废话条目，面板就会问废话。当前靠 prompt 里「只列真正影响方案选择的，最多 4 条」约束。
+- `versions` / `hardware` 仍不参与冲突判定（O25 遗留），回答它们只会让 `unknown → fits`。
+- 浏览器级交互仍未人眼验证：面板滚动定位、按钮文案随填写数量变化、跳过路径。
+- 演示截图需要按新流程重拍（输入 → 澄清面板 → 卡片）。
+
+### 下一步
+
+1. 用户在浏览器里走一遍两段式流程，重点看澄清面板的出现时机与跳过路径
+2. 重拍演示截图（现在是 4 张：初始、澄清面板、解法卡、直答对照）
+3. 部署 AiWorks
