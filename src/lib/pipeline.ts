@@ -98,6 +98,52 @@ export async function deconstruct(userInput: string): Promise<DeconstructResult>
 // ============================================================
 // 阶段三：适用性判定（本地计算，不耗 LLM 配额）
 // ============================================================
+
+/**
+ * 平台族归一化（2026-11-17 实测踩坑）
+ *
+ * 起因：用户说「Ubuntu 22.04」，解法标「Linux（Ubuntu 20.04/22.04 验证过）」，
+ * 旧实现只做字面量包含判断（"linux".includes("ubuntu 22.04") 为 false），
+ * 于是判成 conflicts，输出「你的环境是 Ubuntu 22.04，此方案适用于 Linux」——
+ * 一句自相矛盾的结论。
+ *
+ * 这是产品最不能犯的错：把常识性错误包装成专业判断。
+ * 用户一旦看到这种句子，就不会再相信另外三张卡的判定。
+ */
+const PLATFORM_FAMILIES: Array<{ test: RegExp; families: string[] }> = [
+  // WSL2 提供的是 Linux 用户态，Windows 专有操作（注册表、PowerShell 服务）
+  // 在 WSL 里并不适用于宿主。因此只折叠到 linux，不做双向折叠。
+  { test: /\bwsl2?\b/, families: ['linux'] },
+  {
+    test: /linux|ubuntu|debian|centos|fedora|rocky|alma|alpine|kali|raspbian|manjaro|opensuse|suse|mint/,
+    families: ['linux'],
+  },
+  { test: /windows|win\s*(?:7|8|10|11|server)|\bwin\b/, families: ['windows'] },
+  { test: /mac\s*os|macos|os\s*x|darwin|macbook|\bmac\b/, families: ['macos'] },
+];
+
+/** 把一个平台字符串折叠成族集合；认不出的平台退回字面量，保持保守 */
+export function platformFamilies(raw: string): Set<string> {
+  const s = raw.toLowerCase();
+  const out = new Set<string>();
+  for (const { test, families } of PLATFORM_FAMILIES) {
+    if (test.test(s)) families.forEach((f) => out.add(f));
+  }
+  if (out.size === 0) out.add(s.trim());
+  return out;
+}
+
+/** 用户平台与解法限定平台是否有交集 */
+export function platformsOverlap(userPlatform: string, premisePlatform: string): boolean {
+  const up = userPlatform.toLowerCase();
+  const pl = premisePlatform.toLowerCase();
+  if (up.includes(pl) || pl.includes(up)) return true;
+  const a = platformFamilies(userPlatform);
+  const b = platformFamilies(premisePlatform);
+  for (const f of a) if (b.has(f)) return true;
+  return false;
+}
+
 export function judgeApplicability(
   premise: SolutionCard['premise'],
   profile: UserProfile,
@@ -106,11 +152,7 @@ export function judgeApplicability(
 
   // 平台冲突：解法限定了平台，而用户平台不在其中
   if (env.platform && premise.platform.length) {
-    const up = env.platform.toLowerCase();
-    const matched = premise.platform.some((p) => {
-      const pl = p.toLowerCase();
-      return pl.includes(up) || up.includes(pl);
-    });
+    const matched = premise.platform.some((p) => platformsOverlap(env.platform!, p));
     if (!matched) {
       return {
         applicability: 'conflicts',

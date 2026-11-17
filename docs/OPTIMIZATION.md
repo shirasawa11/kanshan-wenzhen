@@ -266,6 +266,16 @@
 - **遗留**：演示输入仍是**双源**（页面常量 + manifest）。长期应让 `precompute` 脚本与页面共用同一份 `cases/demo-input.ts`，从结构上消灭漂移
 - **耗额度**：0（修的是文本，不是重跑预计算）
 
+### O25 ✅ 平台匹配只做字面量包含，把「Ubuntu」判成非 Linux
+
+- **证据**（真实调用，非推测）：同一问题补上「系统是 Ubuntu 22.04」后，两张卡被判定为 `conflicts`，理由是
+  **「你的环境是 Ubuntu 22.04，此方案适用于 Linux」**。旧实现只做 `pl.includes(up) || up.includes(pl)`，`"linux".includes("ubuntu 22.04")` 为 `false`
+- **影响**：这是**自相矛盾的结论**——Linux 发行版被判为不是 Linux。它比"漏判"更伤：用户看到这一句，会连带不再相信另外三张卡的 `fits`。产品全部的信任都压在"判定靠得住"上
+- **动作**：`pipeline.ts` 新增 `platformFamilies()` / `platformsOverlap()`，把发行版折叠到族（linux / windows / macos），字面量比较保留为第一道快路径；WSL2 只折叠到 linux（Windows 专有操作在 WSL 里并不适用于宿主，宁可漏判不可误判）
+- **验证证据**：修复前后对同一输入重跑（缓存命中，0 额度）：`{"fits":2,"conflicts":2}` → `{"fits":4}`；未补环境的对照组仍为 `{"unknown":4}`（这是正确行为）
+- **遗留**：`versions` / `hardware` / `prerequisites` 目前**只参与"信息是否足够"计数，不参与冲突判定**。所以补「RTX 4090」不会改变任何判定结果，只有补平台/构建工具才会。这个不对称要在 UI 上说明，否则用户以为补了没用
+- **耗额度**：0（A/B 各 2 次直答用于发现与验证，见 `docs/DEVLOG.md` 会话 6 续）
+
 ---
 
 ## 执行顺序建议
